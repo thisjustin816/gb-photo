@@ -4,12 +4,15 @@
 #include <gbdk/metasprites.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "compat.h"
 #include "musicmanager.h"
 #include "joy.h"
 #include "screen.h"
+#include "color_photo.h"
 #include "color_ui.h"
+#include "hicolor.h"
 #include "states.h"
 #include "bankdata.h"
 #include "fade.h"
@@ -95,9 +98,20 @@ static const uint8_t * const thumbnail_addr[] = {0x6E00, 0x7E00, 0x4E00, 0x5E00}
 
 bool flash_slots[MAX_FLASH_SLOTS];
 VECTOR_DECLARE(flash_image_slots, uint8_t, CAMERA_MAX_IMAGE_SLOTS);
+#if defined(COLOR_PHOTOS)
+// The red, green and blue slots of each listed color photo. The first is CAMERA_IMAGE_DELETED for an ordinary photo.
+static uint8_t flash_channels[CAMERA_MAX_IMAGE_SLOTS][COLOR_CHANNELS];
+#endif
 
 inline uint8_t slot_images_taken(void) {
     return VECTOR_LEN(flash_image_slots);
+}
+// The slot whose shades stand for the photo in thumbnails and prints: green for a color photo.
+static uint8_t flash_shades_slot(uint8_t image_no) {
+#if defined(COLOR_PHOTOS)
+    if (flash_channels[image_no][0] != CAMERA_IMAGE_DELETED) return flash_channels[image_no][1];
+#endif
+    return VECTOR_GET(flash_image_slots, image_no);
 }
 inline uint8_t coords_to_index(uint8_t x, uint8_t y) {
     return (thumbnails_page_no * 10) + (y * 5) + x;
@@ -148,6 +162,9 @@ void flasher_load_gallery_from_slot(uint8_t slot) {
                       (uint8_t *)thumbnail_addr[image_index & 0x03],
                       CAMERA_THUMB_SIZE,
                       slot_bank + (((image_index >> 1) + 1) >> 1));
+#if defined(COLOR_PHOTOS)
+        color_flash_marker_restore(image_index, slot_bank, image_index, 0);
+#endif
     }
     banked_memcpy(text_buffer, slot_game_data.imageslots, CAMERA_MAX_IMAGE_SLOTS, slot_bank);
     for (uint8_t i = 0; i != CAMERA_MAX_IMAGE_SLOTS; i++)
@@ -155,10 +172,9 @@ void flasher_load_gallery_from_slot(uint8_t slot) {
     gallery_toss_images();
 }
 
-uint8_t flasher_restore_image(uint8_t image_no) {
+static uint8_t flasher_restore_slot(uint8_t image_index) {
     uint8_t n_images = images_taken();
-    if ((n_images < CAMERA_MAX_IMAGE_SLOTS) && (image_no < slot_images_taken())) {
-        uint8_t image_index = VECTOR_GET(flash_image_slots, image_no);
+    if (n_images < CAMERA_MAX_IMAGE_SLOTS) {
         uint8_t slot_bank = slot_to_sector(current_slot, 0);
         // modify index
         uint8_t image_slot = VECTOR_POP(free_slots);
@@ -175,14 +191,34 @@ uint8_t flasher_restore_image(uint8_t image_no) {
                       slot_bank + (((image_index >> 1) + 1) >> 1));
         // add slot to used list
         VECTOR_ADD(used_slots, image_slot);
+        return image_slot;
+    }
+    return CAMERA_IMAGE_DELETED;
+}
+
+uint8_t flasher_restore_image(uint8_t image_no) {
+    if (image_no >= slot_images_taken()) return FALSE;
+#if defined(COLOR_PHOTOS)
+    const uint8_t *channels = flash_channels[image_no];
+    if (channels[0] != CAMERA_IMAGE_DELETED) {
+        if (images_free() < COLOR_CHANNELS) return FALSE;
+        uint16_t group = color_next_group_id();
+        for (uint8_t i = 0; i != COLOR_CHANNELS; i++)
+            color_flash_marker_restore(flasher_restore_slot(channels[i]), slot_to_sector(current_slot, 0), channels[i], group);
         return TRUE;
     }
-    return FALSE;
+#endif
+    uint8_t slot = flasher_restore_slot(VECTOR_GET(flash_image_slots, image_no));
+    if (slot == CAMERA_IMAGE_DELETED) return FALSE;
+#if defined(COLOR_PHOTOS)
+    color_marker_clear(slot);
+#endif
+    return TRUE;
 }
 
 uint8_t flasher_print_picture(uint8_t image_no, uint8_t frame_no) BANKED {
     if (image_no < slot_images_taken()) {
-        uint8_t image_index = VECTOR_GET(flash_image_slots, image_no);
+        uint8_t image_index = flash_shades_slot(image_no);
         uint8_t slot_bank = slot_to_sector(current_slot, 0);
         if (gbprinter_detect(PRINTER_DETECT_TIMEOUT) == PRN_STATUS_OK) {
             return (gbprinter_print_image((uint8_t *)picture_addr[image_index & 0x03],
@@ -198,6 +234,14 @@ uint8_t flasher_transfer_picture(uint8_t image_no) BANKED {
     if (image_no < slot_images_taken()) {
         uint8_t image_index = VECTOR_GET(flash_image_slots, image_no);
         uint8_t slot_bank = slot_to_sector(current_slot, 0);
+#if defined(COLOR_PHOTOS)
+        const uint8_t *channels = flash_channels[image_no];
+        if (channels[0] != CAMERA_IMAGE_DELETED) {
+            for (uint8_t i = 0; i != COLOR_CHANNELS; i++)
+                linkcable_transfer_image(flash_picture_address(channels[i]), flash_picture_bank(slot_bank, channels[i]));
+            return TRUE;
+        }
+#endif
         linkcable_transfer_image((uint8_t *)picture_addr[image_index & 0x03], slot_bank + (((image_index >> 1) + 1) >> 1));
         return TRUE;
     }
@@ -380,7 +424,7 @@ uint8_t onFlasherMenuItemProps(const struct menu_t * menu, const struct menu_ite
 }
 uint8_t onShowFlashGalleryMenu(const menu_t * self, uint8_t * param) {
     param;
-    uint8_t image_index = VECTOR_GET(flash_image_slots, current_slot_image);
+    uint8_t image_index = flash_shades_slot(current_slot_image);
     uint8_t slot_bank = slot_to_sector(current_slot, 0);
     menu_draw_frame(self);
     screen_load_thumbnail_banked(self->x + 11, self->y + 1,
@@ -394,6 +438,16 @@ uint8_t onShowImagePreviewMenu(const menu_t * self, uint8_t * param) {
     param;
     uint8_t image_index = VECTOR_GET(flash_image_slots, current_slot_image);
     uint8_t slot_bank = slot_to_sector(current_slot, 0);
+#if defined(COLOR_PHOTOS)
+    const uint8_t *channels = flash_channels[current_slot_image];
+    if (channels[0] != CAMERA_IMAGE_DELETED) {
+        hicolor_invalidate();
+        hicolor_begin(0);
+        hicolor_draw_group(channels, slot_bank, self->x, self->y, false);
+        hicolor_start();
+        return MENU_PROP_NO_FRAME;
+    }
+#endif
     screen_load_image_banked(self->x, self->y, CAMERA_IMAGE_TILE_WIDTH, CAMERA_IMAGE_TILE_HEIGHT,
                              (uint8_t *)picture_addr[image_index & 0x03],
                              slot_bank + (((image_index >> 1) + 1) >> 1));
@@ -440,6 +494,19 @@ void flasher_toss_images(void) {
         if (elem < CAMERA_MAX_IMAGE_SLOTS) VECTOR_SET_DIRECT(flash_image_slots, j++, elem);
     }
     VECTOR_LEN(flash_image_slots) = j;
+#if defined(COLOR_PHOTOS)
+    // Members are looked up in the complete roll, so list the photos aside before replacing it.
+    static uint8_t photos[CAMERA_MAX_IMAGE_SLOTS + 1];
+    VECTOR_CLEAR(photos);
+    for (uint8_t i = 0; i != j; i++) {
+        elem = VECTOR_GET(flash_image_slots, i);
+        uint8_t *channels = flash_channels[VECTOR_LEN(photos)];
+        if (!color_flash_group_read(flash_image_slots, slot_to_sector(current_slot, 0), elem, channels)) channels[0] = CAMERA_IMAGE_DELETED;
+        else if (elem != channels[0]) continue;
+        VECTOR_ADD(photos, elem);
+    }
+    memcpy(flash_image_slots, photos, sizeof(photos));
+#endif
 }
 
 uint8_t flasher_thumbnails_diaplay(uint8_t start) {
@@ -447,7 +514,7 @@ uint8_t flasher_thumbnails_diaplay(uint8_t start) {
     uint8_t slot_bank = slot_to_sector(current_slot, 0);
     screen_clear_rect(FLASHER_THUMBS_DISPLAY_X, FLASHER_THUMBS_DISPLAY_Y, FLASHER_THUMBS_DISPLAY_WIDTH, FLASHER_THUMBS_DISPLAY_HEIGHT, WHITE_ON_BLACK);
     for (uint8_t i = start, j = 0; (i < VECTOR_LEN(flash_image_slots)) && (j != MAX_FLASHER_THUMBNAILS); i++, j++) {
-        uint8_t slot = VECTOR_GET(flash_image_slots, i);
+        uint8_t slot = flash_shades_slot(i);
         screen_load_thumbnail_banked(thumbnail_coords[j].x, thumbnail_coords[j].y,
                                      (uint8_t *)thumbnail_addr[slot & 0x03],
                                      0xFF,
@@ -586,6 +653,8 @@ void update_mode_thumbnails(void) {
         if ((current_slot_image = coords_to_picture_no(cx, cy)) < slot_images_taken()) {
             screen_clear_rect(0, 0, DEVICE_SCREEN_WIDTH, DEVICE_SCREEN_HEIGHT, WHITE_ON_BLACK);
             menu_execute(&ImagePreviewMenu, NULL, NULL);
+            hicolor_stop();
+            hicolor_invalidate();
             PLAY_SFX(sound_ok);
             refresh_screen();
         } else PLAY_SFX(sound_error);

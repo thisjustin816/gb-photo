@@ -51,6 +51,14 @@ inline uint8_t slot_to_sector(uint8_t slot, uint8_t ofs) {
     return ((((slot) + 1) << 3) + (ofs << 2));
 }
 
+// A flash roll is a copy of all SRAM banks, two to a ROM bank, so its photos start at the third 4K block.
+inline const uint8_t * flash_picture_address(uint8_t slot) {
+    return (const uint8_t *)(0x4000 + ((uint16_t)((slot + 2) & 0x03) << 12));
+}
+inline uint8_t flash_picture_bank(uint8_t rom_bank, uint8_t slot) {
+    return rom_bank + ((uint8_t)(slot + 2) >> 2);
+}
+
 inline void flasher_show_progressbar(uint8_t x, uint8_t value, uint8_t size) {
     misc_render_progressbar(value, size, text_buffer);
     menu_text_out(x, 17, HELP_CONTEXT_WIDTH, WHITE_ON_BLACK, ITEM_DEFAULT, text_buffer);

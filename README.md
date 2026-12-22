@@ -2,7 +2,7 @@
 
 RGB color photography for Game Boy Camera, based on [Photo! by untoxa and contributors](https://github.com/untoxa/gb-photo).
 
-**[Download Photo! DX](https://github.com/thisjustin816/gb-photo/releases)** from this fork's releases. Choose the ZIP to extract `Photo! DX [v1.13-dx.3].gbc` for version 1.13-dx.3. A direct ROM download is also available; GitHub removes spaces and brackets from its stored filename. Both contain the same Game Boy Color/Game Boy Advance ROM. No save file is bundled: a new installation creates an empty camera roll. To keep an existing emulator save, rename it to match the ROM basename using your emulator's save extension.
+**[Download Photo! DX](https://github.com/thisjustin816/gb-photo/releases)** from this fork's releases. Choose the ZIP to extract a ROM named `Photo! DX [VERSION].gbc`. A direct ROM download is also available; GitHub removes spaces and brackets from its stored filename. Both contain the same Game Boy Color/Game Boy Advance ROM. No save file is bundled: a new installation creates an empty camera roll. To keep an existing emulator save, rename it to match the ROM basename using your emulator's save extension.
 
 **[Development builds](https://github.com/thisjustin816/gb-photo/actions/workflows/build_and_package_rom.yml)** are available as the `photo-dx` artifact after running **Build and Release Photo! DX** manually. GitHub requires sign-in to download Actions artifacts, which are retained for 90 days.
 
@@ -102,17 +102,29 @@ The **Transfer** protocol is very similar to standard printing. Only two packets
 
 ### Color photos (Game Boy Color and Advance)
 
-**Color**, below **Dithering** in the camera popup, defaults to **On** for new settings. A saved On or Off choice is preserved. With Color on, a shutter action saves one RGB group: red, green, then blue, using three of the 30 photo slots. Exposure, gain, edge processing, contrast, inversion and dithering stay fixed across the three exposures. Keep the scene and camera still.
+**Color**, below **Dithering** in the camera popup, defaults to **On** for new settings. A saved On or Off choice is preserved. With Color on, a shutter action saves one RGB group: red, green, then blue, using three of the 30 photo slots. Gain, edge processing, contrast, inversion and dithering stay fixed across the three exposures. Exposure stays fixed too, unless you set a change for a physical filter. Keep the scene and camera still.
 
 The live preview remains the usual four shades in the selected palette. It always requests ordinary brightness, including while Color is on. HiColor conversion runs when a saved color photo or its thumbnail is opened. A progress bar appears during conversion; the result stays cached while that photo or thumbnail page remains open. Menus and printing pause HiColor, and closing a menu restores the cached view.
 
-An emulator implementing the [RGB camera handshake](#rgb-camera-handshake) supplies the three channels automatically. Otherwise Photo! DX discards the initial test exposure and asks for **Red filter, then A**, **Green filter, then A**, and **Blue filter, then A**. Put the requested filter over the lens before pressing A. **B** cancels the entire group. No photo slots are written until all three channels finish. Fewer than three free slots produces **Need 3 free slots!**.
+An emulator implementing the [RGB camera handshake](#rgb-camera-handshake) supplies the three channels automatically. Otherwise Photo! DX discards the initial test exposure and asks for the **Red**, **Green** and **Blue filter** in turn, with a live view on screen. Put the requested filter over the lens, use **Up** and **Down** to brighten or darken it, then press **A**. **B** cancels the entire group.
+
+Each press changes that filter's exposure by a quarter stop, up to 4 stops either way, relative to the exposure the camera had when you pressed the shutter. Use it when one filter passes less light than the others. The three changes are saved and offered again for the next photo, and each saved channel records the exposure it was taken with. The camera's own exposure returns afterward. No photo slots are written until all three channels finish. Fewer than three free slots produces **Need 3 free slots!**.
 
 Color capture saves a single group and ends the current repeat or AEB sequence. Camera Print and Transfer actions do not run during this capture; use the gallery afterward. Video actions continue to use ordinary brightness captures.
 
-The gallery and thumbnail view show a complete group once. Deleting it asks for confirmation and removes all three channels. Printing a group prints its green channel. Transferring a group sends three ordinary grayscale images in RGB order; it does not export a combined color image. Older upstream Photo! releases show the three channels separately.
+The gallery and thumbnail view show a complete group once. Deleting it asks for confirmation and removes all three channels. Printing a group prints its green channel. Transferring a group sends three ordinary grayscale images in RGB order. To get one color image, [export it from a save](#export-color-photos-to-a-computer). Older upstream Photo! releases show the three channels separately.
 
 The renderer chooses four representative colors for each 32-pixel-wide, staggered pair of scanlines. Background palette 0 remains available for text and selection marks. This is an approximation of the 64 possible input colors. The selected display palette supplies each component's brightness curve, so equal RGB channels reproduce the same shades as an ordinary photo. Inversion is already present in the saved channel pixels.
+
+### Export color photos to a computer
+
+`utils/export_color.py` turns the color photos in a camera save into 128×112 PNG files. It needs Python 3 and Pillow (`python3 -m pip install Pillow`), and it only reads the save:
+
+```sh
+python3 utils/export_color.py photo.sav -o pictures --scale 4
+```
+
+Give it the 128 KiB save read from the cartridge or written by an emulator to export the camera roll. Give it a dump of the whole flash cartridge instead to export the color photos in every stored roll. `--scale` enlarges by a whole number from 1 to 16. The PNG uses the photo's own red, green and blue levels, without the four-colors-per-strip limit of the Game Boy screen. Ordinary photos and incomplete groups are skipped.
 
 ### Owner informations...
 - Gives access the owner informations entered in the save via the regular camera.
@@ -149,6 +161,8 @@ The **flash storage** of images is a unique feature from Photo! It allows dumpin
 - **Clear camera roll** erases the current roll (the ram). So **Save roll to slot** + **Clear roll** = **Move roll to slot.**
 
 From a particular image in a roll, you can **restore it**, **Print it** or **Transfer it** without restoring the whole roll.
+
+A color photo keeps its three channels together in a stored roll. The roll shows it once, with a gray thumbnail from its green channel, and opens it in color. Restoring it needs three free photo slots. Printing it prints the green channel, and transferring it sends three grayscale images in RGB order. **Print slot** and **Transfer slot** treat each color photo the same way.
 
 ## Settings
 
@@ -272,7 +286,11 @@ Each channel keeps the stock image, thumbnail, owner data, metadata checksums an
 
 The marker ends at `0xAFF1` / `0xBFF1`. The following bytes remain available for Photo!'s existing calibration records, including bank 2 at `0xAFF2` and bank 8 at `0xBFF2`. A group is recognized only when the used-slot index contains exactly one valid marker for each channel with the same ID. Slot order does not matter. Incomplete or duplicate-channel groups appear as independent grayscale photos. New IDs also avoid markers in deleted slots. Saving an ordinary photo clears the overwritten slot's marker.
 
-The Color preference occupies bank 0 at `0xA0E0` through `0xA0E5`: `RGBS`, an enabled byte (0 or 1), and its bitwise complement. Missing or invalid data means On. The existing packed settings format is unchanged.
+Slot 1 (the second image of bank 1, counting slots from 0) keeps its marker in bank 0 at `0xA0D0` instead, because Photo! stores its camera settings at `0xBFC8` through `0xBFFF` in bank 1.
+
+A flash roll is a copy of all 128 KiB of SRAM, so its markers sit at the same offsets within the roll.
+
+The Color preference occupies bank 0 at `0xA0E0` through `0xA0E5`: `RGBS`, an enabled byte (0 or 1), and its bitwise complement. Missing or invalid data means On. The exposure changes for the red, green and blue filters follow at `0xA0E6` through `0xA0E8`, as signed quarter stops from -16 to 16, with the bitwise complement of their 8-bit sum at `0xA0E9`. Invalid data means no change. The existing packed settings format is unchanged.
 
 ## Color verification
 

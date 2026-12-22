@@ -46,9 +46,15 @@ The C harness drives the production ROM with joypad input. SameBoy's camera call
 | `fresh-sensor` | Nonblank live sensor pixels do not turn fresh SRAM into a repaired, full roll; ordinary capture and save persistence still work |
 | `normal` | Preview and shutter request channel 0; one ordinary photo, valid stock checksums, continuing preview, gallery input, and save persistence after a power cycle |
 | `color` | Three correctly saved bitplanes, frozen sensor/dither registers, reply clearing, markers, deleted-marker ID collision avoidance, calibration preservation, grouped gallery, exact 128×112 color-bar screenshot, menu cache, real printer packets from green, color thumbnails, selection, default-No/canceled deletion, group deletion, ordinary overwrite clearing |
+| `filter-exposure` | Up and Down at each filter prompt change only that filter's sensor exposure, checked against fixed ratios; the prompt shows the change; each photo records its own exposure; live view returns to the scene exposure; the changes survive a power cycle and apply to the next photo |
 | `filters`, `bad-version` | Missing or unsupported reply discards the probe; three ordered physical-filter prompts and correctly saved RGB images |
 | `cancel-red`, `cancel`, `cancel-blue` | B at each filter prompt leaves every byte of image SRAM unchanged |
 | `no-space` | 28 occupied slots reject RGB capture before its first exposure; image SRAM unchanged |
+| `last-slots` | A color photo that takes slot 1 leaves the camera settings alone and stays one group after a power cycle |
+| `flash-load` | Loading a stored roll from flash keeps its color photo grouped, with each channel in its own color |
+| `flash-view` | A flash roll lists a color photo once, opens it in exact colors, transfers three images and prints green; an ordinary photo still opens in the selected palette |
+| `flash-restore` | Restoring a color photo adds all three channels under a new group ID, even when the camera roll already uses its old one; restoring an ordinary photo clears a stale marker |
+| `flash-full` | Restoring a color photo with two free slots changes no photo |
 | `shuffled` | RGB members remain grouped after exchanging complete physical records |
 | `incomplete`, `duplicate` | Invalid groups appear as three independent grayscale images |
 | `neutral` | All four equal-channel levels reproduce the selected grayscale palette exactly |
@@ -61,6 +67,10 @@ Every background palette-data write while HiColor is active must occur in LCD mo
 
 The `neutral` and `stress` fixtures change saved bitplanes in disposable emulator SRAM after the real RGB capture has passed its channel/checksum checks. They isolate rendering from the camera sensor's threshold response.
 
+The `flash-` scenarios run the ROM from a 1 MiB cartridge image with one stored roll. The emulator does not model writing the camera cartridge's flash chip, so saving a roll needs hardware.
+
+`python3 -m unittest discover tests` checks the PNG exporter with generated saves and a flash dump. It needs Python and Pillow only.
+
 Individual runs use:
 
 ```sh
@@ -70,6 +80,8 @@ build/tests/color_camera ROM SYMBOLS SAVE BOOT_ROM SCENARIO [cgb|agb]
 ## Evidence and limits
 
 The October 16, 2026 checks used `gbdk-next` lcc dated July 16, 2026 and SDCC 4.5.1 #15267. The GBC ROM remains 128 KiB, preserving the existing flash-roll layout. The handshake detector rejected the unmodified CGB baseline as expected. The fresh-SRAM regression failed against the first Photo! DX build, whose repair path undeleted all 30 slots. The corrected build passes FF-filled and zero-filled SRAM initialization, ordinary and default-On RGB capture, preview responsiveness, and save persistence after a power cycle. These tests use disposable SRAM; the upstream `assets/photo.sav` contains a full roll and is not a starter save.
+
+The scenario matrix, apart from `compat`, also passes when the ROM is built with GBDK 4.5.0 and SameBoy 1.0.5 (`ea667ad`). `flash-load`, `flash-view`, `flash-restore`, `flash-full`, `last-slots` and `filter-exposure` each fail on v1.13-dx.3.
 
 The harness rejects a ROM larger or smaller than 128 KiB before boot. The two handshake routines reside in ROM bank 0 to leave enough space in the switchable banks. The GBC/GBA-only build omits Super Game Boy border assets. The release workflow prints the ROM's MD5 and checks that its tag matches the in-ROM version. The ZIP contains `Photo! DX [v1.13-dx.2].gbc` for version 1.13-dx.2; the direct download contains identical bytes under GitHub's normalized filename.
 
