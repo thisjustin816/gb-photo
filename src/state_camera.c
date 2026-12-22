@@ -314,7 +314,7 @@ void image_capture(void) {
     }
 }
 
-void display_last_seen(bool restore) {
+void display_last_seen(bool restore) BANKED {
     CAMERA_SWITCH_RAM(CAMERA_BANK_LAST_SEEN);
     uint8_t ypos = (OPTION(camera_mode) == camera_mode_manual) ? (IMAGE_DISPLAY_Y + 1) : IMAGE_DISPLAY_Y;
     screen_load_live_image(IMAGE_DISPLAY_X, ypos, CAMERA_IMAGE_TILE_WIDTH, CAMERA_IMAGE_TILE_HEIGHT,

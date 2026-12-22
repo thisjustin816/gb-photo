@@ -6,6 +6,7 @@
 
 #include <string.h>
 
+#include "bankdata.h"
 #include "buffers.h"
 #include "color_photo.h"
 #include "hicolor.h"
@@ -14,6 +15,7 @@
 #include "palette.h"
 #include "screen.h"
 #include "state_camera.h"
+#include "state_flasher.h"
 #include "state_gallery.h"
 #include "systemdetect.h"
 #include "hicolor_distance.h"
@@ -311,13 +313,23 @@ static void upload(uint8_t x, uint8_t y, uint8_t width, uint8_t height) {
 }
 
 bool hicolor_draw(uint8_t slot, uint8_t x, uint8_t y, bool thumbnail) BANKED {
-    uint8_t channels[3];
-    if (!_is_COLOR || !color_group_read(slot, channels)) return false;
+    uint8_t channels[COLOR_CHANNELS];
+    if (!color_group_read(slot, channels)) return false;
+    hicolor_draw_group(channels, 0, x, y, thumbnail);
+    return true;
+}
+
+void hicolor_draw_group(const uint8_t *channels, uint8_t rom_bank, uint8_t x, uint8_t y, bool thumbnail) BANKED {
     uint8_t width = thumbnail ? 4 : 16, height = thumbnail ? 4 : 14;
     if (!cache_reuse) {
         for (uint8_t channel = 0; channel != 3; channel++) {
-            CAMERA_SWITCH_RAM((channels[channel] >> 1) + 1);
-            memcpy(frame_buffer, (channels[channel] & 1) ? image_second : image_first, CAMERA_IMAGE_SIZE);
+            uint8_t slot = channels[channel];
+            if (rom_bank) {
+                banked_memcpy(frame_buffer, flash_picture_address(slot), CAMERA_IMAGE_SIZE, flash_picture_bank(rom_bank, slot));
+            } else {
+                CAMERA_SWITCH_RAM((slot >> 1) + 1);
+                memcpy(frame_buffer, (slot & 1) ? image_second : image_first, CAMERA_IMAGE_SIZE);
+            }
             color_buffer_write(COLOR_STAGE_BANK + channel, 0, CAMERA_IMAGE_SIZE);
         }
         loaded_row = 255;
@@ -357,7 +369,6 @@ bool hicolor_draw(uint8_t slot, uint8_t x, uint8_t y, bool thumbnail) BANKED {
     }
     upload(x, y, width, height);
     has_color = true;
-    return true;
 }
 
 void hicolor_ui_cell(uint8_t x, uint8_t y) BANKED {

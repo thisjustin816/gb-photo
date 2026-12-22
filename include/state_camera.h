@@ -172,6 +172,8 @@ extern camera_mode_settings_t current_settings[N_CAMERA_MODES];
 
 extern bool recording_video;
 
+void display_last_seen(bool restore) BANKED;
+
 extern camera_shadow_regs_t SHADOW;
 
 #define PNR_DELAY_FRAMES 6

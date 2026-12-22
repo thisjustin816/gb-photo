@@ -9,6 +9,9 @@
 
 #define COLOR_REQUEST_ADDRESS 0xA0F0
 #define COLOR_MARKER_ADDRESS 0xAFEB
+// Photo!'s settings end bank 1, where the second photo's marker would be, so slot 1 keeps its marker in bank 0.
+#define COLOR_MARKER_SETTINGS_SLOT 1
+#define COLOR_MARKER_SETTINGS_ADDRESS 0xA0D0
 #define COLOR_MARKER_SIZE 7
 #define COLOR_CHANNELS 3
 #define COLOR_STAGE_BANK 2
@@ -24,6 +27,11 @@ void color_request(uint8_t channel) NONBANKED;
 bool color_host_replied(void) NONBANKED;
 bool color_capture(void) BANKED;
 bool color_group_read(uint8_t slot, uint8_t channels[COLOR_CHANNELS]) BANKED;
+// Reads a group from a roll saved in flash. "roll" is the VECTOR of its used slots, "rom_bank" its first ROM bank.
+bool color_flash_group_read(const uint8_t *roll, uint8_t rom_bank, uint8_t slot, uint8_t channels[COLOR_CHANNELS]) BANKED;
+// Copies a color marker from a flash roll. A group of 0 keeps the marker's own group ID.
+void color_flash_marker_restore(uint8_t slot, uint8_t rom_bank, uint8_t flash_slot, uint16_t group) BANKED;
+uint16_t color_next_group_id(void) BANKED;
 void color_marker_clear(uint8_t slot) BANKED;
 void color_gallery_refresh(void) BANKED;
 

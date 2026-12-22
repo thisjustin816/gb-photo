@@ -24,6 +24,9 @@ static uint8_t physical_channel, prompt_channel;
 static bool prompt_pending, roll_full_message;
 static unsigned first_active_frame;
 static unsigned cancel_channel = 2;
+static unsigned text_address;
+static bool adjust_filters;
+static uint16_t exposures[4], base_exposure, resumed_exposure;
 static unsigned printed_green_rows;
 static bool advance_entry;
 static uint32_t transition_frames[100][160 * 144];
@@ -167,6 +170,11 @@ static void capture_request(GB_gameboy_t *gb)
         requested_channel = request[5];
         requests[requested_channel]++;
         if (requested_channel) {
+            exposures[requested_channel] = sensor[2] << 8 | sensor[3];
+            if (requested_channel == 1 && !prompt_count) base_exposure = exposures[1];
+            resumed_exposure = 0;
+        } else if (!resumed_exposure) resumed_exposure = sensor[2] << 8 | sensor[3];
+        if (requested_channel && strcmp(scenario, "filter-exposure")) {
             if (sensor_locked) CHECK(!memcmp(sensor + 1, locked_sensor + 1, 53), "sensor settings locked across RGB exposures");
             else { memcpy(locked_sensor, sensor, sizeof(sensor)); sensor_locked = true; }
         }
@@ -213,17 +221,6 @@ static uint8_t memory_read(GB_gameboy_t *gb, uint16_t address, uint8_t value)
         if (!text[i]) break;
     }
     text[i] = 0;
-    static const char *prompts[] = {"Red filter, then A", "Green filter, then A", "Blue filter, then A"};
-    for (i = 0; i < 3; i++) {
-        if (strcmp(text, prompts[i])) continue;
-        CHECK(i == prompt_count, "filter prompts appear in red, green, blue order");
-        prompt_count++;
-        prompt_mask |= 1 << i;
-        physical_channel = prompt_channel = i + 1;
-        prompt_frame = frame_number;
-        prompt_pending = true;
-        fprintf(stderr, "PROMPT: %s\n", text);
-    }
     if (!strcmp(text, "Need 3 free slots!")) {
         roll_full_message = prompt_pending = true;
         prompt_channel = 0;
@@ -232,11 +229,35 @@ static uint8_t memory_read(GB_gameboy_t *gb, uint16_t address, uint8_t value)
     return value;
 }
 
+/* The filter screen draws its line from text_buffer, so a new filter's name there is a new prompt. */
+static void filter_prompt(GB_gameboy_t *gb)
+{
+    static const char *prompts[] = {" Red filter ", " Green filter ", " Blue filter "};
+    char text[20] = {0};
+    if (prompt_count == 3 || !text_address) return;
+    for (unsigned i = 0; i < sizeof(text) - 1; i++) text[i] = GB_safe_read_memory(gb, text_address + i);
+    for (unsigned i = 0; i < 3; i++) {
+        if (strncmp(text, prompts[i], strlen(prompts[i])) || prompt_mask & (1 << i)) continue;
+        CHECK(i == prompt_count, "filter prompts appear in red, green, blue order");
+        prompt_count++;
+        prompt_mask |= 1 << i;
+        physical_channel = prompt_channel = i + 1;
+        prompt_frame = frame_number;
+        prompt_pending = true;
+        fprintf(stderr, "PROMPT:%s\n", prompts[i]);
+    }
+}
+
+/* Up or Down presses before A in the filter-exposure scenario, a quarter stop each.
+   They are 30 frames apart because the camera ignores buttons for 12 frames after each change. */
+static const int filter_presses[3] = {3, -2, 1};
+
 static void frames(GB_gameboy_t *gb, unsigned count)
 {
     while (count--) {
         GB_run_frame(gb);
         frame_number++;
+        filter_prompt(gb);
         if (record_transition && transition_count < 100)
             memcpy(transition_frames[transition_count++], pixels, sizeof(pixels));
         if (hicolor_address && wram[hicolor_address - 0xC000] && !first_active_frame) first_active_frame = frame_number;
@@ -246,13 +267,22 @@ static void frames(GB_gameboy_t *gb, unsigned count)
         }
         if (prompt_pending) {
             GB_key_t key = (!strncmp(scenario, "cancel", 6) && prompt_channel == cancel_channel) ? GB_KEY_B : GB_KEY_A;
-            if (frame_number == prompt_frame + 40 && prompt_channel) {
+            int presses = adjust_filters && prompt_channel ? filter_presses[prompt_channel - 1] : 0;
+            unsigned step = frame_number - prompt_frame, shown = 30 * abs(presses);
+            if (step < shown) GB_set_key_state(gb, presses > 0 ? GB_KEY_UP : GB_KEY_DOWN, step % 30 >= 20 && step % 30 < 23);
+            if (step == shown + 40 && prompt_channel) {
+                if (!strcmp(scenario, "filter-exposure")) {
+                    static const char *changes[3] = {"+0.75 EV", "-0.5 EV", "+0.25 EV"};
+                    char text[40] = {0};
+                    for (unsigned i = 0; i < sizeof(text) - 1; i++) text[i] = GB_safe_read_memory(gb, text_address + i);
+                    CHECK(strstr(text, changes[prompt_channel - 1]), "the prompt shows the filter's exposure change");
+                }
                 char path[80];
                 snprintf(path, sizeof(path), "build/tests/filter-%u.png", prompt_channel);
                 screenshot(path);
             }
-            if (frame_number == prompt_frame + 60) GB_set_key_state(gb, key, true);
-            if (frame_number >= prompt_frame + 63) {
+            if (step == shown + 60) GB_set_key_state(gb, key, true);
+            if (step >= shown + 63) {
                 GB_set_key_state(gb, key, false);
                 prompt_pending = false;
             }
@@ -268,20 +298,30 @@ static void press(GB_gameboy_t *gb, GB_key_t key)
     frames(gb, 90);
 }
 
-static void empty_roll(void)
+static void write_roll(uint8_t *save, const uint8_t orders[30])
 {
     for (unsigned echo = 0; echo < 2; echo++) {
-        uint8_t *vector = sram + 0x11B2 + echo * 37;
-        memset(vector, 255, 30);
-        if (!strcmp(scenario, "no-space")) {
-            for (unsigned slot = 0; slot < 28; slot++) vector[slot] = slot;
-        }
+        uint8_t *vector = save + 0x11B2 + echo * 37;
+        memcpy(vector, orders, 30);
         memcpy(vector + 30, "Magic", 5);
         uint8_t sum = 0x2F, xor = 0x15;
         for (unsigned slot = 0; slot < 30; slot++) { sum += vector[slot]; xor ^= vector[slot]; }
         vector[35] = sum;
         vector[36] = xor;
     }
+}
+
+static void empty_roll(void)
+{
+    uint8_t orders[30];
+    memset(orders, 255, sizeof(orders));
+    if (!strcmp(scenario, "no-space")) {
+        for (unsigned slot = 0; slot < 28; slot++) orders[slot] = slot;
+    }
+    if (!strcmp(scenario, "last-slots")) {
+        for (unsigned slot = 3; slot < 30; slot++) orders[slot] = slot - 3;
+    }
+    write_roll(sram, orders);
     if (strcmp(scenario, "normal") && strcmp(scenario, "gray")) {
         memcpy(sram + 11 * 0x2000 + 0xFEB, "RGB\x01\x01\x01\x00", 7);
     }
@@ -315,6 +355,17 @@ static void stock_checksums(void)
             CHECK(!memcmp(sram + address, sram + address + 0x5C, 0x5C), "image metadata echo");
         }
     }
+}
+
+static uint8_t *photo_record(uint8_t *save, unsigned slot)
+{
+    return save + ((slot >> 1) + 1) * 0x2000 + (slot & 1) * 0x1000;
+}
+
+/* Slot 1's marker is in bank 0 because Photo!'s settings occupy its usual place. */
+static uint8_t *photo_marker(uint8_t *save, unsigned slot)
+{
+    return slot == 1 ? save + 0xD0 : photo_record(save, slot) + 0xFEB;
 }
 
 static uint8_t stored_pixel(unsigned slot, unsigned x, unsigned y)
@@ -626,11 +677,232 @@ static void ui_test(GB_gameboy_t *gb)
     fprintf(stderr, "PASS: exact title and hub pixels, title restoration, About, camera and popup transitions\n");
 }
 
+/* Channel 0 paints a photo whose upper half is black, 1-3 paint one component of the color bars. */
+static void paint_photo(uint8_t *save, unsigned slot, unsigned channel)
+{
+    uint8_t *record = photo_record(save, slot);
+    for (unsigned y = 0; y < 112; y++) for (unsigned x = 0; x < 128; x += 8) {
+        bool dark = channel ? !((x / 16) & (8 >> channel)) : y < 56;
+        memset(record + (y / 8 * 16 + x / 8) * 16 + (y & 7) * 2, dark ? 0xFF : 0, 2);
+    }
+}
+
+static void mark_photo(uint8_t *save, unsigned slot, unsigned channel, unsigned group)
+{
+    uint8_t marker[7] = {'R', 'G', 'B', 1, channel, group, group >> 8};
+    memcpy(photo_marker(save, slot), marker, sizeof(marker));
+}
+
+/* The flash roll holds a color photo in slots 4, 17 and 9, then an ordinary photo in slot 12. */
+static uint8_t *flash_rom(const char *path)
+{
+    uint8_t *rom = malloc(0x100000);
+    CHECK(rom, "allocate 1 MiB flash cartridge");
+    memset(rom, 0xFF, 0x100000);
+    FILE *file = fopen(path, "rb");
+    CHECK(file && fread(rom, 1, 0x20000, file) == 0x20000, "read ROM into flash cartridge");
+    fclose(file);
+    uint8_t *roll = rom + 0x20000, orders[30];
+    memcpy(roll, sram, 0x20000);
+    memset(orders, 255, sizeof(orders));
+    orders[4] = 0; orders[17] = 1; orders[9] = 2; orders[12] = 3;
+    write_roll(roll, orders);
+    for (unsigned slot = 0; slot < 30; slot++) memset(photo_marker(roll, slot), 0, 7);
+    paint_photo(roll, 4, 1); mark_photo(roll, 4, 1, 7);
+    paint_photo(roll, 17, 2); mark_photo(roll, 17, 2, 7);
+    paint_photo(roll, 9, 3); mark_photo(roll, 9, 3, 7);
+    paint_photo(roll, 12, 0);
+    return rom;
+}
+
+/* The camera roll already holds a group with the flash roll's ID, and every free slot has a stale marker. */
+static void flash_camera_roll(void)
+{
+    uint8_t orders[30];
+    memset(orders, 255, sizeof(orders));
+    unsigned used = !strcmp(scenario, "flash-full") ? 28 : 3;
+    for (unsigned slot = 0; slot < 30; slot++) {
+        if (slot < used) orders[slot] = slot;
+        if (slot < 3) mark_photo(sram, slot, slot + 1, 7);
+        else if (slot < used) memset(photo_marker(sram, slot), 0, 7);
+        else mark_photo(sram, slot, 2, 7);
+    }
+    write_roll(sram, orders);
+}
+
+static unsigned color_group(unsigned group, unsigned slots[3])
+{
+    unsigned found = 0;
+    for (unsigned slot = 0; slot < 30; slot++) {
+        uint8_t *marker = photo_marker(sram, slot);
+        if (sram[0x11B2 + slot] >= 30 || memcmp(marker, "RGB\x01", 4)) continue;
+        if ((unsigned)(marker[5] | marker[6] << 8) != group) continue;
+        slots[marker[4] - 1] = slot;
+        found++;
+    }
+    return found;
+}
+
+static void check_bars(const unsigned slots[3])
+{
+    for (unsigned channel = 0; channel < 3; channel++) for (unsigned bar = 0; bar < 8; bar++)
+        CHECK(stored_pixel(slots[channel], bar * 16 + 8, 60) == ((bar & (4 >> channel)) ? 0 : 3),
+              "restored channel keeps its own pixels");
+}
+
+static void confirm_yes(GB_gameboy_t *gb)
+{
+    press(gb, GB_KEY_A);
+    press(gb, GB_KEY_RIGHT);
+    press(gb, GB_KEY_A);
+    frames(gb, 200);
+}
+
+static unsigned serial_bytes;
+static void serial_start(GB_gameboy_t *gb, bool bit) { (void)gb; (void)bit; serial_bytes++; }
+static bool serial_end(GB_gameboy_t *gb) { (void)gb; return true; }
+
+static void flash_test(GB_gameboy_t *gb)
+{
+    unsigned slots[3];
+    press(gb, GB_KEY_START);
+    press(gb, GB_KEY_RIGHT);
+    press(gb, GB_KEY_RIGHT);
+    press(gb, GB_KEY_A);
+    CHECK(GB_read_memory(gb, symbol("_CURRENT_PROGRAM_STATE")) == 4, "flash storage entered");
+    screenshot("build/tests/flash-folder.png");
+    if (!strcmp(scenario, "flash-load")) {
+        press(gb, GB_KEY_SELECT);
+        confirm_yes(gb);
+        CHECK(photo_count() == 4, "loading a roll replaces the camera roll");
+        CHECK(color_group(7, slots) == 3, "loaded color photo keeps exactly its three channels");
+        CHECK(slots[0] == 4 && slots[1] == 17 && slots[2] == 9, "loaded channels keep their colors");
+        check_bars(slots);
+        press(gb, GB_KEY_B);
+        press(gb, GB_KEY_LEFT);
+        press(gb, GB_KEY_A);
+        frames(gb, 400);
+        CHECK(GB_read_memory(gb, symbol("_color_gallery_count")) == 2, "gallery shows one color and one ordinary photo");
+        stock_checksums();
+        fprintf(stderr, "PASS: a color photo survives loading its roll from flash\n");
+        return;
+    }
+    CHECK(GB_read_memory(gb, symbol("_flash_image_slots")) == 2, "flash roll lists a color photo once");
+    press(gb, GB_KEY_A);
+    if (!strcmp(scenario, "flash-view")) {
+        hicolor_address = symbol("_hicolor_active");
+        press(gb, GB_KEY_A);
+        frames(gb, 500);
+        CHECK(wram[hicolor_address - 0xC000], "flash preview opens in color");
+        screenshot("build/tests/flash-color.png");
+        screen_bars();
+        press(gb, GB_KEY_B);
+        CHECK(!wram[hicolor_address - 0xC000], "closing the preview stops HiColor");
+        press(gb, GB_KEY_RIGHT);
+        press(gb, GB_KEY_A);
+        frames(gb, 500);
+        CHECK(!wram[hicolor_address - 0xC000], "ordinary flash photo previews in the selected palette");
+        CHECK(pixels[30 * 160 + 80] != pixels[100 * 160 + 80], "ordinary flash photo is drawn");
+        screenshot("build/tests/flash-ordinary.png");
+        press(gb, GB_KEY_B);
+        press(gb, GB_KEY_LEFT);
+        press(gb, GB_KEY_SELECT);
+        press(gb, GB_KEY_DOWN);
+        press(gb, GB_KEY_DOWN);
+        GB_set_serial_transfer_bit_start_callback(gb, serial_start);
+        GB_set_serial_transfer_bit_end_callback(gb, serial_end);
+        press(gb, GB_KEY_A);
+        frames(gb, 300);
+        unsigned color = serial_bytes / 8;
+        CHECK(color >= 3 * 3584 && color < 3 * 3700, "color transfer sends three images");
+        GB_connect_printer(gb, printed_image, NULL);
+        press(gb, GB_KEY_SELECT);
+        press(gb, GB_KEY_DOWN);
+        press(gb, GB_KEY_A);
+        frames(gb, 2000);
+        CHECK(printed_green_rows >= 112, "printing a color photo sends its green channel");
+        fprintf(stderr, "PASS: flash viewer groups, shows, transfers and prints a color photo\n");
+        return;
+    }
+    uint8_t *before = malloc(0x20000);
+    CHECK(before, "allocate SRAM snapshot");
+    memcpy(before, sram, 0x20000);
+    press(gb, GB_KEY_SELECT);
+    screenshot("build/tests/flash-menu.png");
+    confirm_yes(gb);
+    if (!strcmp(scenario, "flash-full")) {
+        CHECK(!memcmp(before + 0x1000, sram + 0x1000, 0x1F000), "a color photo is refused whole when three slots are not free");
+        fprintf(stderr, "PASS: restoring a color photo needs three free slots\n");
+        free(before);
+        return;
+    }
+    free(before);
+    CHECK(photo_count() == 6, "restoring a color photo adds three channels");
+    CHECK(color_group(7, slots) == 3, "photos already on the roll keep their group");
+    unsigned group = 0;
+    for (unsigned slot = 3; slot < 30; slot++) if (sram[0x11B2 + slot] == 3) {
+        uint8_t *marker = photo_marker(sram, slot);
+        group = marker[5] | marker[6] << 8;
+    }
+    CHECK(group && group != 7 && color_group(group, slots) == 3, "restored color photo forms its own group");
+    check_bars(slots);
+    press(gb, GB_KEY_RIGHT);
+    press(gb, GB_KEY_SELECT);
+    confirm_yes(gb);
+    CHECK(photo_count() == 7, "restoring an ordinary photo adds one");
+    for (unsigned slot = 0; slot < 30; slot++) if (sram[0x11B2 + slot] == 6)
+        CHECK(memcmp(photo_marker(sram, slot), "RGB", 3), "ordinary photo clears a stale color marker");
+    CHECK(color_group(7, slots) == 3 && color_group(group, slots) == 3, "ordinary photo joins no color group");
+    stock_checksums();
+    fprintf(stderr, "PASS: color and ordinary photos restore from flash without mixing groups\n");
+}
+
+/* Red +0.75 EV, green -0.5 EV and blue +0.25 EV, as exposure times relative to the scene's. */
+static void check_filter_exposures(void)
+{
+    static const unsigned per_mille[3] = {1682, 707, 1189};
+    CHECK(base_exposure >= 0x100 && base_exposure < 0x8000, "scene exposure leaves room for each filter's change");
+    for (unsigned i = 0; i < 3; i++) {
+        long wanted = (long)base_exposure * per_mille[i] / 1000, error = exposures[i + 1] - wanted;
+        fprintf(stderr, "filter %u: exposure %u, scene %u\n", i + 1, exposures[i + 1], base_exposure);
+        CHECK(labs(error) <= wanted / 200 + 2, "each filter is exposed with its own change");
+    }
+    CHECK(resumed_exposure == base_exposure, "live view returns to the scene exposure");
+}
+
+static void filter_exposure_test(GB_gameboy_t *gb)
+{
+    check_filter_exposures();
+    for (unsigned slot = 0; slot < 30; slot++) if (sram[0x11B2 + slot] < 30) {
+        /* The camera registers are spread over the thumbnail's hidden last row. */
+        uint8_t *exposure = photo_record(sram, slot) + 0xEC0 + 10;
+        CHECK((exposure[0] << 8 | exposure[1]) == exposures[photo_marker(sram, slot)[4]], "each photo records its own exposure");
+    }
+    CHECK(GB_save_battery(gb, "build/tests/filter-exposure.sav") == 0, "save filter exposures");
+    GB_reset(gb);
+    CHECK(GB_load_battery(gb, "build/tests/filter-exposure.sav") == 0, "reload filter exposures after power cycle");
+    prompt_count = prompt_mask = 0;
+    base_exposure = 0;
+    adjust_filters = false;
+    memset(exposures, 0, sizeof(exposures));
+    frames(gb, 600);
+    if (GB_read_memory(gb, symbol("_CURRENT_PROGRAM_STATE")) != 1) press(gb, GB_KEY_A);
+    frames(gb, 200);
+    press(gb, GB_KEY_A);
+    frames(gb, 1300);
+    CHECK(photo_count() == 6, "second color photo captured");
+    check_filter_exposures();
+    stock_checksums();
+    fprintf(stderr, "PASS: each filter keeps its own exposure, also after a power cycle\n");
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc >= 5 && argc <= 7, "usage: color_camera ROM SYMBOLS SAVE BOOT_ROM [SCENARIO] [cgb|agb|dmg]; see tests/sameboy/README.md");
     if (argc >= 6) scenario = argv[5];
-    CHECK(!strcmp(scenario, "normal") || !strcmp(scenario, "color") || !strcmp(scenario, "filters") ||
+    bool flash_scenario = !strncmp(scenario, "flash-", 6);
+    CHECK(!strcmp(scenario, "flash-load") || !strcmp(scenario, "flash-view") || !strcmp(scenario, "flash-restore") || !strcmp(scenario, "flash-full") ||
+          !strcmp(scenario, "last-slots") || !strcmp(scenario, "filter-exposure") || !strcmp(scenario, "normal") || !strcmp(scenario, "color") || !strcmp(scenario, "filters") ||
           !strcmp(scenario, "cancel") || !strcmp(scenario, "no-space") || !strcmp(scenario, "bad-version") ||
           !strcmp(scenario, "compat") || !strcmp(scenario, "gray") || !strcmp(scenario, "fresh") ||
           !strcmp(scenario, "fresh-zero") || !strcmp(scenario, "fresh-color") || !strcmp(scenario, "fresh-sensor") || !strcmp(scenario, "stress") ||
@@ -638,7 +910,8 @@ int main(int argc, char **argv)
           !strcmp(scenario, "shuffled") || !strcmp(scenario, "incomplete") || !strcmp(scenario, "duplicate") || !strcmp(scenario, "neutral"), "known scenario");
     if (!strcmp(scenario, "cancel-red")) cancel_channel = 1;
     if (!strcmp(scenario, "cancel-blue")) cancel_channel = 3;
-    host_handshake = strcmp(scenario, "filters") && strncmp(scenario, "cancel", 6) && strcmp(scenario, "bad-version");
+    adjust_filters = !strcmp(scenario, "filter-exposure");
+    host_handshake = strncmp(scenario, "filter", 6) && strncmp(scenario, "cancel", 6) && strcmp(scenario, "bad-version");
     symbols_path = argv[2];
     GB_model_t model = GB_MODEL_CGB_E;
     if (argc == 7) {
@@ -666,6 +939,14 @@ int main(int argc, char **argv)
     if (!strcmp(scenario, "compat")) memcpy(original_sram, sram, sizeof(original_sram));
     else if (!strncmp(scenario, "fresh", 5)) memset(sram, !strcmp(scenario, "fresh-zero") ? 0 : 0xFF, 0x20000);
     else empty_roll();
+    if (flash_scenario) {
+        uint8_t *cartridge = flash_rom(argv[1]);
+        GB_load_rom_from_buffer(gb, cartridge, 0x100000);
+        free(cartridge);
+        sram = GB_get_direct_access(gb, GB_DIRECT_ACCESS_CART_RAM, &size, NULL);
+        CHECK(sram && size >= 0x20000 && GB_load_battery(gb, argv[3]) == 0, "reload save after inserting the flash cartridge");
+        flash_camera_roll();
+    }
     uint8_t original_request[16];
     memcpy(original_request, sram + 0xF0, sizeof(original_request));
     wram = GB_get_direct_access(gb, GB_DIRECT_ACCESS_RAM, &size, NULL);
@@ -674,6 +955,7 @@ int main(int argc, char **argv)
     GB_set_camera_get_pixel_callback(gb, camera_pixel);
     GB_set_write_memory_callback(gb, memory_write);
     message_address = symbol("_MessageBox");
+    text_address = symbol("_text_buffer");
     GB_set_read_memory_callback(gb, memory_read);
     frames(gb, 600);
     if (!strcmp(scenario, "font-boundary")) {
@@ -695,6 +977,11 @@ int main(int argc, char **argv)
     if (model != GB_MODEL_DMG_B && strcmp(scenario, "compat") && strcmp(scenario, "fresh-color") && strcmp(scenario, "ui")) GB_write_memory(gb, symbol("_color_enabled"), 0);
     if (model == GB_MODEL_AGB_A) CHECK(GB_read_memory(gb, symbol("__is_ADVANCE")), "ROM detects Advance entry registers on AGB model");
     if (GB_read_memory(gb, symbol("_OLD_PROGRAM_STATE")) >= 5) press(gb, GB_KEY_START);
+    if (flash_scenario) {
+        flash_test(gb);
+        GB_free(gb); GB_dealloc(gb);
+        return 0;
+    }
     if (!strcmp(scenario, "transitions")) {
         transitions_test(gb);
         GB_free(gb); GB_dealloc(gb);
@@ -741,11 +1028,13 @@ int main(int argc, char **argv)
             press(gb, GB_KEY_A);
             CHECK(GB_read_memory(gb, symbol("_color_enabled")), "Color setting enabled through camera menu");
         }
+        uint8_t settings[3 * 14];
+        for (unsigned i = 0; i < sizeof(settings); i++) settings[i] = GB_read_memory(gb, symbol("_current_settings") + i);
         uint8_t *before = malloc(15 * 0x2000);
         CHECK(before, "allocate SRAM snapshot");
         memcpy(before, sram + 0x2000, 15 * 0x2000);
         press(gb, GB_KEY_A);
-        frames(gb, 1000);
+        frames(gb, 1300);
         if (!strncmp(scenario, "cancel", 6) || !strcmp(scenario, "no-space")) {
             CHECK(!memcmp(before, sram + 0x2000, 15 * 0x2000), "canceled or rejected capture leaves all image SRAM unchanged");
             if (!strncmp(scenario, "cancel", 6)) CHECK(prompt_count == cancel_channel && photo_count() == 0, "B cancels the complete color group at the requested prompt");
@@ -755,11 +1044,38 @@ int main(int argc, char **argv)
             GB_free(gb); GB_dealloc(gb);
             return 0;
         }
+        if (!strcmp(scenario, "last-slots")) {
+            free(before);
+            CHECK(photo_count() == 30, "a color photo fills the last three slots");
+            CHECK(GB_save_battery(gb, "build/tests/last-slots.sav") == 0, "save full roll");
+            GB_reset(gb);
+            CHECK(GB_load_battery(gb, "build/tests/last-slots.sav") == 0, "reload full roll after power cycle");
+            frames(gb, 600);
+            unsigned changed = 0;
+            /* The active automatic mode follows the scene; the assisted and manual modes stay as they were. */
+            for (unsigned i = 14; i < sizeof(settings); i++)
+                changed += settings[i] != GB_read_memory(gb, symbol("_current_settings") + i);
+            CHECK(!changed, "color markers leave the saved camera settings alone");
+            press(gb, GB_KEY_START);
+            press(gb, GB_KEY_RIGHT);
+            press(gb, GB_KEY_A);
+            frames(gb, 400);
+            CHECK(GB_read_memory(gb, symbol("_color_gallery_count")) == 28, "the color photo stays one group beside 27 ordinary photos");
+            stock_checksums();
+            fprintf(stderr, "PASS: a color photo in the first three slots survives a power cycle with its settings\n");
+            GB_free(gb); GB_dealloc(gb);
+            return 0;
+        }
         CHECK(!memcmp(before + 0x2FF2, sram + 0x4FF2, 14) && !memcmp(before + 0xFFF2, sram + 0x11FF2, 14), "RGB markers preserve both calibration records");
         free(before);
         if (host_handshake) CHECK(requests[1] == 1 && requests[2] == 1 && requests[3] == 1, "red, green and blue requested once");
         else CHECK(prompt_mask == 7 && requests[1] == 2 && requests[2] == 1 && requests[3] == 1, "unacknowledged probe discarded before all three filter exposures");
         color_photos();
+        if (!strcmp(scenario, "filter-exposure")) {
+            filter_exposure_test(gb);
+            GB_free(gb); GB_dealloc(gb);
+            return 0;
+        }
         unsigned previews = requests[0];
         frames(gb, 180);
         CHECK(requests[0] > previews, "live preview resumes after color capture");
