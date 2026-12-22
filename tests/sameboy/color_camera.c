@@ -25,7 +25,9 @@ static bool prompt_pending, roll_full_message;
 static unsigned first_active_frame;
 static unsigned cancel_channel = 2;
 static unsigned text_address;
-static bool adjust_filters;
+static bool adjust_filters, shooting, bracket;
+static struct { uint8_t channel; uint16_t exposure; } shots[64];
+static unsigned shot_count;
 static uint16_t exposures[4], base_exposure, resumed_exposure;
 static unsigned printed_green_rows;
 static bool advance_entry;
@@ -169,13 +171,19 @@ static void capture_request(GB_gameboy_t *gb)
         for (unsigned i = 6; i < 16; i++) CHECK(request[i] == 0, "reply and reserved bytes cleared before each exposure");
         requested_channel = request[5];
         requests[requested_channel]++;
+        if (shooting && !requested_channel) sensor_locked = false;
+        if (requested_channel && (host_handshake || physical_channel) && shot_count < 64) {
+            shots[shot_count].channel = requested_channel;
+            shots[shot_count++].exposure = sensor[2] << 8 | sensor[3];
+        }
         if (requested_channel) {
             exposures[requested_channel] = sensor[2] << 8 | sensor[3];
             if (requested_channel == 1 && !prompt_count) base_exposure = exposures[1];
             resumed_exposure = 0;
         } else if (!resumed_exposure) resumed_exposure = sensor[2] << 8 | sensor[3];
-        if (requested_channel && strcmp(scenario, "filter-exposure")) {
-            if (sensor_locked) CHECK(!memcmp(sensor + 1, locked_sensor + 1, 53), "sensor settings locked across RGB exposures");
+        if (requested_channel && strcmp(scenario, "filter-exposure") && strcmp(scenario, "bracket-filters")) {
+            unsigned locked = bracket ? 4 : 1; /* a bracket changes the exposure time in registers 2 and 3 */
+            if (sensor_locked) CHECK(!memcmp(sensor + locked, locked_sensor + locked, 54 - locked), "sensor settings locked across RGB exposures");
             else { memcpy(locked_sensor, sensor, sizeof(sensor)); sensor_locked = true; }
         }
         if (host_handshake || !strcmp(scenario, "bad-version")) {
@@ -221,7 +229,7 @@ static uint8_t memory_read(GB_gameboy_t *gb, uint16_t address, uint8_t value)
         if (!text[i]) break;
     }
     text[i] = 0;
-    if (!strcmp(text, "Need 3 free slots!")) {
+    if (!strcmp(text, bracket ? "Need 9 free slots!" : "Need 3 free slots!")) {
         roll_full_message = prompt_pending = true;
         prompt_channel = 0;
         prompt_frame = frame_number;
@@ -266,12 +274,12 @@ static void frames(GB_gameboy_t *gb, unsigned count)
             GB_camera_updated(gb);
         }
         if (prompt_pending) {
-            GB_key_t key = (!strncmp(scenario, "cancel", 6) && prompt_channel == cancel_channel) ? GB_KEY_B : GB_KEY_A;
+            GB_key_t key = ((!strncmp(scenario, "cancel", 6) || !strcmp(scenario, "bracket-cancel")) && prompt_channel == cancel_channel) ? GB_KEY_B : GB_KEY_A;
             int presses = adjust_filters && prompt_channel ? filter_presses[prompt_channel - 1] : 0;
             unsigned step = frame_number - prompt_frame, shown = 30 * abs(presses);
             if (step < shown) GB_set_key_state(gb, presses > 0 ? GB_KEY_UP : GB_KEY_DOWN, step % 30 >= 20 && step % 30 < 23);
-            if (step == shown + 40 && prompt_channel) {
-                if (!strcmp(scenario, "filter-exposure")) {
+            if (step == shown + 40) {
+                if (!strcmp(scenario, "filter-exposure") && prompt_channel) {
                     static const char *changes[3] = {"+0.75 EV", "-0.5 EV", "+0.25 EV"};
                     char text[40] = {0};
                     for (unsigned i = 0; i < sizeof(text) - 1; i++) text[i] = GB_safe_read_memory(gb, text_address + i);
@@ -315,7 +323,10 @@ static void empty_roll(void)
 {
     uint8_t orders[30];
     memset(orders, 255, sizeof(orders));
-    if (!strcmp(scenario, "no-space")) {
+    if (!strcmp(scenario, "repeat-full")) {
+        for (unsigned slot = 0; slot < 24; slot++) orders[slot] = slot;
+    }
+    if (!strcmp(scenario, "no-space") || !strcmp(scenario, "bracket-space")) {
         for (unsigned slot = 0; slot < 28; slot++) orders[slot] = slot;
     }
     if (!strcmp(scenario, "last-slots")) {
@@ -1027,12 +1038,163 @@ static void browse_test(GB_gameboy_t *gb)
     fprintf(stderr, "PASS: photos and thumbnails respond while color conversion runs\n");
 }
 
+/* Bytes sent over the link cable */
+static uint8_t link_data[0x10000];
+static unsigned link_bits;
+static void link_start(GB_gameboy_t *gb, bool bit)
+{
+    (void)gb;
+    unsigned at = link_bits++ / 8;
+    if (at < sizeof(link_data)) link_data[at] = link_data[at] << 1 | bit;
+}
+
+static void color_group_bars(unsigned group, unsigned slots[3])
+{
+    CHECK(color_group(group, slots) == 3, "every color photo is a complete group");
+    for (unsigned channel = 0; channel < 3; channel++) for (unsigned bar = 0; bar < 8; bar++)
+        CHECK(stored_pixel(slots[channel], bar * 16 + 8, 60) == ((bar & (4 >> channel)) ? 0 : 3), "saved channel matches fixed RGB color bars");
+}
+
+static void wait_shots(GB_gameboy_t *gb, unsigned count)
+{
+    for (unsigned i = 0; i < 3000 && shot_count < count; i++) frames(gb, 1);
+    CHECK(shot_count >= count, "the series continues with another color photo");
+}
+
+/* The options are the same bytes that the trigger, action and AEB menus change. */
+static void shoot_test(GB_gameboy_t *gb)
+{
+    enum { TIMER = 1, REPEAT, AEB };
+    enum { SAVE, PRINT, PRINT_SAVE, TRANSFER, TRANSFER_SAVE };
+    unsigned options = symbol("_camera_state"), slots[3], used = photo_count();
+    unsigned trigger = bracket ? AEB : REPEAT;
+    unsigned action = strstr(scenario, "print") ? PRINT : strstr(scenario, "transfer") ? TRANSFER_SAVE : SAVE;
+    bool stopped = !strcmp(scenario, "repeat-stop") || !strcmp(scenario, "repeat-print-stop");
+    GB_write_memory(gb, options, (GB_read_memory(gb, options) & 0x0F) | trigger << 4);
+    GB_write_memory(gb, options + 1, (GB_read_memory(gb, options + 1) & 0xF0) | action);
+    GB_write_memory(gb, options + 5, 3);
+    GB_write_memory(gb, options + 6, 3);
+    GB_write_memory(gb, options + 8, !strcmp(scenario, "bracket-large") ? 7 : 1);
+    GB_write_memory(gb, options + 9, 0);
+    GB_write_memory(gb, symbol("_color_enabled"), 1);
+    frames(gb, 60);
+    uint8_t *before = malloc(15 * 0x2000);
+    CHECK(before, "allocate SRAM snapshot");
+    memcpy(before, sram + 0x2000, 15 * 0x2000);
+    if (action == PRINT && strcmp(scenario, "bracket-print-none")) GB_connect_printer(gb, printed_image, NULL);
+    if (action == TRANSFER_SAVE) {
+        GB_set_serial_transfer_bit_start_callback(gb, link_start);
+        GB_set_serial_transfer_bit_end_callback(gb, serial_end);
+    }
+    shot_count = 0;
+    unsigned camera = GB_read_memory(gb, symbol("_CURRENT_PROGRAM_STATE"));
+    unsigned previews = requests[0], scene = sensor[2] << 8 | sensor[3];
+    press(gb, GB_KEY_A);
+    if (!strcmp(scenario, "repeat-stop")) {
+        wait_shots(gb, 6);
+        frames(gb, 60);
+        screenshot("build/tests/repeat.png");
+        press(gb, GB_KEY_B);
+    }
+    if (!strcmp(scenario, "repeat-print-stop")) {
+        wait_shots(gb, 6);
+        frames(gb, 240);
+        screenshot("build/tests/color-printing.png");
+        GB_set_key_state(gb, GB_KEY_B, true);
+        frames(gb, 10);
+        GB_set_key_state(gb, GB_KEY_B, false);
+    }
+    if (trigger == REPEAT && !stopped && used < 24) {
+        wait_shots(gb, 6);
+        frames(gb, 60);
+        CHECK(GB_read_memory(gb, symbol("_CURRENT_PROGRAM_STATE")) == camera, "the camera stays open during a series");
+        screenshot("build/tests/repeat.png");
+    }
+    frames(gb, !strcmp(scenario, "bracket-large") ? 5000 : 3500);
+    fprintf(stderr, "%s: %u exposures, %u photos, scene %u\n", scenario, shot_count, photo_count(), scene);
+    CHECK(!wram[symbol("_camera_shutter_timer") - 0xC000] && !wram[symbol("_camera_repeat_counter") - 0xC000], "the series ends");
+    CHECK(requests[0] > previews + 5, "live preview resumes after the series");
+    CHECK((sensor[2] << 8 | sensor[3]) == (int)scene, "live view returns to the scene exposure");
+    screenshot("build/tests/shoot-done.png");
+    if (!strcmp(scenario, "bracket-cancel") || !strcmp(scenario, "bracket-space")) {
+        CHECK(photo_count() == used, "no photo is kept from an unfinished bracket");
+        for (unsigned slot = 0; slot < used; slot++)
+            CHECK(!memcmp(before + (photo_record(sram, slot) - sram - 0x2000), photo_record(sram, slot), 0x1000), "existing photos stay as they were");
+        if (roll_full_message) CHECK(!shot_count, "a bracket that does not fit is refused before the first exposure");
+        else CHECK(prompt_count == 3 && shot_count == 6, "B cancels at the last filter, after two filters took every exposure");
+        CHECK(roll_full_message == !strcmp(scenario, "bracket-space"), "the message names the slots a bracket needs");
+        fprintf(stderr, "PASS: %s keeps the camera roll\n", scenario);
+        free(before);
+        return;
+    }
+    free(before);
+    unsigned photos = !strcmp(scenario, "bracket-large") ? 9 : !strcmp(scenario, "repeat-full") ? 2 : stopped ? 2 : 3;
+    CHECK(photo_count() == used + photos * 3, "every trigger saves one color photo");
+    CHECK(shot_count == photos * 3, "three exposures per color photo");
+    CHECK(roll_full_message == !strcmp(scenario, "repeat-full"), "a full roll ends the series with its message");
+    /* Slot 11 starts with a lone marker of group 1, which counts only when that slot is in the roll. */
+    unsigned found = 0;
+    for (unsigned group = used > 11 ? 2 : 1; group < 16; group++) {
+        if (!color_group(group, slots)) continue;
+        color_group_bars(group, slots);
+        found++;
+    }
+    CHECK(found == photos, "each color photo has its own group");
+    for (unsigned i = 0; i < shot_count; i++) {
+        unsigned photo = i / 3, channel = i % 3 + 1;
+        if (!host_handshake) { photo = i % photos; channel = i / photos + 1; }
+        CHECK(shots[i].channel == channel, host_handshake ? "a host sees whole photos in turn" : "each filter goes on once for all exposures");
+        double wanted = scene;
+        if (bracket) {
+            int step = (int)photo - (int)photos / 2;
+            for (; step < 0; step++) wanted *= 7.0 / 8;
+            for (; step > 0; step--) wanted *= 9.0 / 8;
+        }
+        if (adjust_filters) wanted *= (const double[]){1.6818, 0.7071, 1.1892}[channel - 1];
+        double error = shots[i].exposure - wanted;
+        fprintf(stderr, "photo %u channel %u exposure %u, wanted %.0f\n", photo + 1, channel, shots[i].exposure, wanted);
+        CHECK(error < wanted / 100 + 8 && error > -wanted / 100 - 8, "each photo has its step of the bracket");
+        unsigned matches = 0;
+        for (unsigned slot = 0; slot < 30; slot++) {
+            uint8_t *exposure = photo_record(sram, slot) + 0xEC0 + 10;
+            if (sram[0x11B2 + slot] == used + photo * 3 + channel - 1)
+                matches += photo_marker(sram, slot)[4] == channel && (exposure[0] << 8 | exposure[1]) == shots[i].exposure;
+        }
+        CHECK(matches == 1, "the roll lists the photos in order, each with its own exposure");
+    }
+    if (action == PRINT) {
+        unsigned prints = !strcmp(scenario, "bracket-print-none") ? 0 : photos;
+        fprintf(stderr, "printer received %u green rows\n", printed_green_rows);
+        CHECK(stopped ? printed_green_rows >= 112 && printed_green_rows <= 224 : printed_green_rows == prints * 112, "the printer gets the green channel of every photo");
+    }
+    if (action == TRANSFER_SAVE) {
+        unsigned at = 0;
+        for (unsigned position = 0; position < photos * 3; position++) {
+            unsigned slot = 0;
+            while (slot < 30 && sram[0x11B2 + slot] != used + position) slot++;
+            uint8_t *image = photo_record(sram, slot);
+            while (at + 3584 <= link_bits / 8 && memcmp(link_data + at, image, 3584)) at++;
+            CHECK(at + 3584 <= link_bits / 8, "every channel of every photo is sent in order");
+            at += 3584;
+        }
+        CHECK(link_bits / 8 < photos * 3 * 3700, "nothing else is sent");
+    }
+    stock_checksums();
+    fprintf(stderr, "PASS: %s saves %u color photos\n", scenario, photos);
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc >= 5 && argc <= 7, "usage: color_camera ROM SYMBOLS SAVE BOOT_ROM [SCENARIO] [cgb|agb|dmg]; see tests/sameboy/README.md");
     if (argc >= 6) scenario = argv[5];
     bool flash_scenario = !strncmp(scenario, "flash-", 6);
-    CHECK(!strcmp(scenario, "flash-load") || !strcmp(scenario, "flash-view") || !strcmp(scenario, "flash-restore") || !strcmp(scenario, "flash-full") ||
+    shooting = !strncmp(scenario, "repeat", 6) || !strncmp(scenario, "bracket", 7);
+    bracket = !strncmp(scenario, "bracket", 7);
+    static const char *shoot_scenarios = " repeat repeat-stop repeat-full repeat-print-stop repeat-transfer"
+        " bracket bracket-large bracket-filters bracket-cancel bracket-space bracket-print bracket-print-none bracket-transfer ";
+    char listed[40];
+    snprintf(listed, sizeof(listed), " %s ", scenario);
+    CHECK((shooting && strstr(shoot_scenarios, listed)) || !strcmp(scenario, "flash-load") || !strcmp(scenario, "flash-view") || !strcmp(scenario, "flash-restore") || !strcmp(scenario, "flash-full") ||
           !strcmp(scenario, "browse") || !strcmp(scenario, "last-slots") || !strcmp(scenario, "filter-exposure") || !strcmp(scenario, "normal") || !strcmp(scenario, "color") || !strcmp(scenario, "filters") ||
           !strcmp(scenario, "cancel") || !strcmp(scenario, "no-space") || !strcmp(scenario, "bad-version") ||
           !strcmp(scenario, "compat") || !strcmp(scenario, "gray") || !strcmp(scenario, "fresh") ||
@@ -1041,8 +1203,10 @@ int main(int argc, char **argv)
           !strcmp(scenario, "shuffled") || !strcmp(scenario, "incomplete") || !strcmp(scenario, "duplicate") || !strcmp(scenario, "neutral"), "known scenario");
     if (!strcmp(scenario, "cancel-red")) cancel_channel = 1;
     if (!strcmp(scenario, "cancel-blue")) cancel_channel = 3;
-    adjust_filters = !strcmp(scenario, "filter-exposure");
-    host_handshake = strncmp(scenario, "filter", 6) && strncmp(scenario, "cancel", 6) && strcmp(scenario, "bad-version");
+    if (!strcmp(scenario, "bracket-cancel")) cancel_channel = 3;
+    adjust_filters = !strcmp(scenario, "filter-exposure") || !strcmp(scenario, "bracket-filters");
+    host_handshake = strncmp(scenario, "filter", 6) && strncmp(scenario, "cancel", 6) && strcmp(scenario, "bad-version") &&
+        strcmp(scenario, "bracket-filters") && strcmp(scenario, "bracket-cancel");
     symbols_path = argv[2];
     GB_model_t model = GB_MODEL_CGB_E;
     if (argc == 7) {
@@ -1153,6 +1317,11 @@ int main(int argc, char **argv)
     CHECK(invalid_requests == 0, "preview exposure contains RGB? version 1 request");
     CHECK(requests[0] > 0, "ordinary brightness preview observed");
     CHECK(requests[1] + requests[2] + requests[3] == 0, "Color off does not request an RGB exposure");
+    if (shooting) {
+        shoot_test(gb);
+        GB_free(gb); GB_dealloc(gb);
+        return 0;
+    }
     fprintf(stderr, "PASS: %u ordinary preview exposures%s\n", requests[0], !strcmp(scenario, "gray") ? " on GB" : " request channel 0");
     if (strcmp(scenario, "normal") && strcmp(scenario, "gray") && strcmp(scenario, "fresh") && strcmp(scenario, "fresh-zero") && strcmp(scenario, "fresh-sensor")) {
         if (strcmp(scenario, "fresh-color")) {

@@ -51,6 +51,14 @@ The C harness drives the production ROM with joypad input. SameBoy's camera call
 | `cancel-red`, `cancel`, `cancel-blue` | B at each filter prompt leaves every byte of image SRAM unchanged |
 | `no-space` | 28 occupied slots reject RGB capture before its first exposure; image SRAM unchanged |
 | `last-slots` | A color photo that takes slot 1 leaves the camera settings alone and stays one group after a power cycle |
+| `repeat` | Each trigger of a three-photo series saves a complete color photo at the scene exposure, in order, and live view resumes |
+| `repeat-stop`, `repeat-full` | B, or a roll without three free slots, ends the series and keeps the photos already taken |
+| `bracket`, `bracket-large` | A color bracket saves three or nine photos, darkest first; every exposure matches a fixed ratio of the scene exposure and is recorded with its photo; a longer setting stops at nine |
+| `bracket-filters` | With physical filters, each filter is asked for once and takes every exposure, including its own exposure change |
+| `bracket-cancel`, `bracket-space` | Canceling at the last filter, or a roll without room for the whole bracket, changes no saved photo |
+| `bracket-print`, `bracket-print-none`, `repeat-print-stop` | The printer receives the green channel of every new photo; a missing printer keeps the photos; B while printing ends the series |
+| `bracket-transfer`, `repeat-transfer` | The link cable carries the exact bytes of every channel of every new photo, in order |
+| `browse` | Photos and thumbnails appear in gray at once and respond to buttons during conversion; color replaces gray without a broken frame; menus pause a conversion and a moved cursor keeps finished thumbnails |
 | `flash-load` | Loading a stored roll from flash keeps its color photo grouped, with each channel in its own color |
 | `flash-view` | A flash roll lists a color photo once, opens it in exact colors, transfers three images and prints green; an ordinary photo still opens in the selected palette |
 | `flash-restore` | Restoring a color photo adds all three channels under a new group ID, even when the camera roll already uses its old one; restoring an ordinary photo clears a stale marker |
@@ -81,13 +89,15 @@ build/tests/color_camera ROM SYMBOLS SAVE BOOT_ROM SCENARIO [cgb|agb]
 
 The October 16, 2026 checks used `gbdk-next` lcc dated July 16, 2026 and SDCC 4.5.1 #15267. The GBC ROM remains 128 KiB, preserving the existing flash-roll layout. The handshake detector rejected the unmodified CGB baseline as expected. The fresh-SRAM regression failed against the first Photo! DX build, whose repair path undeleted all 30 slots. The corrected build passes FF-filled and zero-filled SRAM initialization, ordinary and default-On RGB capture, preview responsiveness, and save persistence after a power cycle. These tests use disposable SRAM; the upstream `assets/photo.sav` contains a full roll and is not a starter save.
 
-The scenario matrix, apart from `compat`, also passes when the ROM is built with GBDK 4.5.0 and SameBoy 1.0.5 (`ea667ad`). `flash-load`, `flash-view`, `flash-restore`, `flash-full`, `last-slots` and `filter-exposure` each fail on v1.13-dx.3.
+The scenario matrix, apart from `compat`, also passes when the ROM is built with GBDK 4.5.0 and SameBoy 1.0.5 (`ea667ad`). `flash-load`, `flash-view`, `flash-restore`, `flash-full`, `last-slots` and `filter-exposure` each fail on v1.13-dx.3. `browse` and every `repeat` and `bracket` scenario fail on v1.13-dx.4.
 
 The harness rejects a ROM larger or smaller than 128 KiB before boot. The two handshake routines reside in ROM bank 0 to leave enough space in the switchable banks. The GBC/GBA-only build omits Super Game Boy border assets. The release workflow prints the ROM's MD5 and checks that its tag matches the in-ROM version. The ZIP contains `Photo! DX [v1.13-dx.2].gbc` for version 1.13-dx.2; the direct download contains identical bytes under GitHub's normalized filename.
 
-Full-size conversion, including entry/fade, took 210 frames (about 3.5 seconds) for color bars and 275 frames (about 4.6 seconds) for the noisy fixture. The noisy view retained 62 colors with mean squared level error 2.53 per pixel, summed across the three 0-3 components. These measurements apply to the two fixtures. Cached menu redisplay avoids this conversion.
+With nothing pressed, a photo in the gallery appears about 12 frames after the button and its color version follows about 190 frames later.
 
-Review `color.png`, `stress.png`, `neutral.png`, `thumbnails.png`, `selected-thumbnail.png`, `gallery-menu.png`, `delete-group.png`, `delete-selected.png`, `filter-1.png` through `filter-3.png`, and `legacy-1.png` through `legacy-3.png`. Logs are named by scenario.
+Full-size conversion, including entry/fade, took 225 frames (about 3.8 seconds) for color bars and 275 frames (about 4.6 seconds) for the noisy fixture. The noisy view retained 62 colors with mean squared level error 2.53 per pixel, summed across the three 0-3 components. These measurements apply to the two fixtures. Cached menu redisplay avoids this conversion.
+
+Review `color.png`, `stress.png`, `neutral.png`, `thumbnails.png`, `selected-thumbnail.png`, `gallery-menu.png`, `delete-group.png`, `delete-selected.png`, `browse-gray.png`, `browse-thumbnails.png`, `repeat.png`, `color-printing.png`, `filter-0.png` (a refused bracket), `filter-1.png` through `filter-3.png`, and `legacy-1.png` through `legacy-3.png`. Logs are named by scenario.
 
 SameBoy emits PPU/APU "odd mode" diagnostics when restoring single speed with the LCD/audio enabled; its core marks those speed-switch timings as incompletely modeled. The active HiColor palette writes still pass the mode-0 assertions. Physical console timing, sound, and real optical filters remain unverified. Other console ports and the remote ROM are outside this change's validation scope.
 

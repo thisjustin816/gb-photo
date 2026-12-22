@@ -448,6 +448,12 @@ void shutter_VBL_ISR(void) NONBANKED {
     if (camera_PnR_delay) camera_PnR_delay--;
 }
 
+#if defined(COLOR_PHOTOS)
+static bool color_shooting(void) {
+    return _is_COLOR && color_enabled && !recording_video;
+}
+#endif
+
 void reset_AEB(void) {
     if (AEB_capture_in_progress) {
         AEB_capture_in_progress = false;
@@ -775,6 +781,9 @@ uint8_t onIdleCameraMenu(const struct menu_t * menu, const struct menu_item_t * 
                             if (AEB_capture_in_progress) break;
                             AEB_capture_in_progress = true;
                             uint8_t aeb_over_counter = MIN(OPTION(aeb_overexp_count), MAX_AEB_OVEREXPOSURE);
+#if defined(COLOR_PHOTOS)
+                            if (color_shooting()) aeb_over_counter = MIN(aeb_over_counter, COLOR_MAX_OVEREXPOSURE);
+#endif
                             uint8_t aeb_shift = (OPTION(aeb_overexp_step) & 0x01) + 3;
                             COUNTER_SET(camera_AEB_counter, (aeb_over_counter << 1) + 1);
                             // exposure mid point which is also the last_AEB_exposure
@@ -787,6 +796,15 @@ uint8_t onIdleCameraMenu(const struct menu_t * menu, const struct menu_item_t * 
                             for (uint8_t i = MIDDLE_AEB_IMAGE; i != (MIDDLE_AEB_IMAGE + aeb_over_counter); i++) {
                                 AEB_exposure_list[i + 1] = CONSTRAINT((int32_t)AEB_exposure_list[i] + (AEB_exposure_list[i] >> aeb_shift), (_is_CPU_FAST) ? (EXPOSURE_LOW_LIMIT << 1) : EXPOSURE_LOW_LIMIT, EXPOSURE_HIGH_LIMIT);
                             }
+#if defined(COLOR_PHOTOS)
+                            if (color_shooting()) {
+                                // all exposures are taken in one go
+                                AEB_capture_in_progress = false;
+                                COUNTER_RESET(camera_AEB_counter);
+                                color_bracket(AEB_exposure_list + (MIDDLE_AEB_IMAGE - aeb_over_counter), (aeb_over_counter << 1) + 1);
+                                camera_do_shutter = true;
+                            }
+#endif
                             break;
                         }
                     default:
@@ -944,13 +962,16 @@ uint8_t onIdleCameraMenu(const struct menu_t * menu, const struct menu_item_t * 
     // make the picture if not in progress yet
     if (camera_do_shutter) {
 #if defined(COLOR_PHOTOS)
-        if (_is_COLOR && color_enabled && !recording_video) {
-            reset_shutter();
-            color_capture();
+        if (color_shooting()) {
+            // the timer keeps running, so it may request the next photo of a series meanwhile
             camera_do_shutter = capture_triggered = false;
+            if (color_shoot()) {
+                refresh_usage_indicator();
+                if (color_output()) return ACTION_NONE;
+            }
+            reset_shutter();
+            camera_do_shutter = false;
             refresh_screen();
-            onHelpCameraMenu(menu, selection);
-            image_capture();
             return ACTION_NONE;
         }
 #endif
