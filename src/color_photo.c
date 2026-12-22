@@ -225,6 +225,11 @@ static bool filter_prompt(uint8_t channel, uint16_t base) {
     return !(key & J_B);
 }
 
+static void show_progress(uint8_t done, uint8_t total) {
+    misc_render_progressbar((uint16_t)done * PRN_MAX_PROGRESS / total, PRN_MAX_PROGRESS, text_buffer);
+    menu_text_out(0, 17, HELP_CONTEXT_WIDTH, WHITE_ON_BLACK, ITEM_DEFAULT, text_buffer);
+}
+
 static bool exposure(uint8_t channel) {
     color_request(channel);
     SHADOW.CAM_REG_CAPTURE = CAM_REG_CAPTURE = CAM00F_POSITIVE | CAM00F_CAPTURING;
@@ -254,17 +259,20 @@ static bool color_capture(const uint16_t *exposures, uint8_t shots) {
     uint8_t total = shots * COLOR_CHANNELS, done = 0;
     if (images_free() < total) {
         sprintf(message, "Need %hd free slots!", (uint8_t)total);
+        PLAY_SFX(sound_error);
         MessageBox(message);
         return false;
     }
     while (image_is_capturing());
     JOYPAD_RESET();
-    bool filters = false;
+    bool filters = false, saved = false;
     uint16_t base = exposures[shots >> 1];
     for (; done != total; done++) {
         // A host sees whole photos in turn. With filters, one filter takes every exposure before the next goes on.
         uint8_t channel = done % COLOR_CHANNELS, shot = done / COLOR_CHANNELS;
         if (!filters) {
+            if (!channel) camera_shutter_sound();
+            show_progress(done, total);
             exposure_set(exposures[shot]);
             if (!exposure(channel + 1)) break;
             filters = !color_host_replied();
@@ -273,9 +281,13 @@ static bool color_capture(const uint16_t *exposures, uint8_t shots) {
         if (filters) {
             channel = done / shots, shot = done % shots;
             if (!shot && !filter_prompt(channel + 1, base)) break;
+            camera_shutter_sound();
+            show_progress(done, total);
             exposure_set(shot_exposure(exposures[shot], channel, true));
             if (!exposure(channel + 1)) break;
         }
+        // the green exposure is the gray version that the gallery shows
+        if (channel == 1) display_last_seen(false);
         get_flipped_last_seen_image(OPTION(flip_live_view), true);
         if (shots == 1) {
             color_buffer_write(COLOR_STAGE_BANK + channel, 0, CAMERA_IMAGE_SIZE);
@@ -288,7 +300,8 @@ static bool color_capture(const uint16_t *exposures, uint8_t shots) {
         }
     }
     if (filters) filter_ev_save();
-    if (done == total) {
+    if (done == total) show_progress(total, total);
+    if (done == total && camera_confirm_save()) {
         for (uint8_t shot = 0; shot != shots; shot++) {
             uint16_t id = color_next_group_id();
             for (uint8_t channel = 0; channel != COLOR_CHANNELS; channel++) {
@@ -311,9 +324,10 @@ static bool color_capture(const uint16_t *exposures, uint8_t shots) {
             }
         }
         color_gallery_refresh();
+        saved = true;
     }
     exposure_set(base);
-    return done == total;
+    return saved;
 }
 
 bool color_shoot(void) BANKED {

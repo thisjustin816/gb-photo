@@ -705,16 +705,19 @@ uint8_t onTranslateKeyCameraMenu(const struct menu_t * menu, const struct menu_i
     // swap J_UP/J_DOWN with J_LEFT/J_RIGHT buttons, because our menus are horizontal
     return joypad_swap_dpad(value);
 }
-bool isSaveCancelled(void) {
+bool camera_confirm_save(void) BANKED {
+    if (!OPTION(save_confirm) || (OPTION(trigger_mode) == trigger_mode_repeat) || (OPTION(trigger_mode) == trigger_mode_AEB)) return true;
     screen_clear_rect(0, 17, HELP_CONTEXT_WIDTH, 1, WHITE_ON_BLACK);
-    uint8_t menu_result = menu_execute(&SaveConfirmMenu, NULL, NULL);
-    return (menu_result != MENU_RESULT_YES);
+    return (menu_execute(&SaveConfirmMenu, NULL, NULL) == MENU_RESULT_YES);
 }
-uint8_t onIdleCameraMenu(const struct menu_t * menu, const struct menu_item_t * selection) {
+void camera_shutter_sound(void) BANKED {
     static const shutter_sound_t shutter_sounds[N_SHUTTER_SOUNDS] = {
         [shutter_sound_0] = {BANK(shutter01), shutter01, SFX_MUTE_MASK(shutter01)},
         [shutter_sound_1] = {BANK(shutter02), shutter02, SFX_MUTE_MASK(shutter02)}
     };
+    music_play_sfx(shutter_sounds[OPTION(shutter_sound)].bank, shutter_sounds[OPTION(shutter_sound)].sound, shutter_sounds[OPTION(shutter_sound)].mask, MUSIC_SFX_PRIORITY_NORMAL);
+}
+uint8_t onIdleCameraMenu(const struct menu_t * menu, const struct menu_item_t * selection) {
     static change_direction_e change_direction;
     static bool capture_triggered = false;       // state of static variable persists between calls
     static bool render_registers;
@@ -964,7 +967,7 @@ uint8_t onIdleCameraMenu(const struct menu_t * menu, const struct menu_item_t * 
         }
 #endif
         if (!capture_triggered) {
-            music_play_sfx(shutter_sounds[OPTION(shutter_sound)].bank, shutter_sounds[OPTION(shutter_sound)].sound, shutter_sounds[OPTION(shutter_sound)].mask, MUSIC_SFX_PRIORITY_NORMAL);
+            camera_shutter_sound();
             if (!image_is_capturing()) image_capture();
             capture_triggered = true;
         }
@@ -996,7 +999,7 @@ uint8_t onIdleCameraMenu(const struct menu_t * menu, const struct menu_item_t * 
         if (capture_triggered) {
             capture_triggered = false;
             // check save confirmation
-            if (OPTION(save_confirm) && (OPTION(trigger_mode) != trigger_mode_repeat) && (OPTION(trigger_mode) != trigger_mode_AEB)) {
+            if (OPTION(save_confirm)) {
                 if ((OPTION(after_action) == after_action_save) ||
                     (OPTION(after_action) == after_action_print) ||
                     (OPTION(after_action) == after_action_printsave) ||
@@ -1004,7 +1007,7 @@ uint8_t onIdleCameraMenu(const struct menu_t * menu, const struct menu_item_t * 
                     (OPTION(after_action) == after_action_transfersave) ||
                     (OPTION(after_action) == after_action_printpicnrec) ||
                     (OPTION(after_action) == after_action_savesd)) {
-                        if (isSaveCancelled()) return ACTION_NONE;
+                        if (!camera_confirm_save()) return ACTION_NONE;
                         onHelpCameraMenu(menu, selection);
                 }
             }

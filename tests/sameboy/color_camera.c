@@ -260,6 +260,9 @@ static void filter_prompt(GB_gameboy_t *gb)
    They are 30 frames apart because the camera ignores buttons for 12 frames after each change. */
 static const int filter_presses[3] = {3, -2, 1};
 
+/* How long the host takes for one exposure. A real sensor needs up to a second in the dark. */
+static unsigned exposure_frames = 1, exposed;
+
 static void frames(GB_gameboy_t *gb, unsigned count)
 {
     while (count--) {
@@ -269,7 +272,8 @@ static void frames(GB_gameboy_t *gb, unsigned count)
         if (record_transition && transition_count < 100)
             memcpy(transition_frames[transition_count++], pixels, sizeof(pixels));
         if (hicolor_address && wram[hicolor_address - 0xC000] && !first_active_frame) first_active_frame = frame_number;
-        if (pending_capture) {
+        if (pending_capture && ++exposed >= exposure_frames) {
+            exposed = 0;
             pending_capture = false;
             GB_camera_updated(gb);
         }
@@ -881,6 +885,93 @@ static void check_filter_exposures(void)
     CHECK(resumed_exposure == base_exposure, "live view returns to the scene exposure");
 }
 
+static void confirm_photo(GB_gameboy_t *gb)
+{
+    unsigned photos = photo_count();
+    frames(gb, 60);
+    CHECK(photo_count() == photos, "a color photo waits for the save confirmation");
+    press(gb, GB_KEY_A);
+    frames(gb, 60);
+    CHECK(photo_count() == photos + 3, "confirming saves the three channels");
+}
+
+static bool black_frame(void)
+{
+    for (unsigned i = 0; i < 160 * 144; i++) if (pixels[i] & 0xFFFFFF) return false;
+    return true;
+}
+
+/* Counts the pictures of the status line, where the progress bar is, during one color photo. */
+static void watch_shutter(GB_gameboy_t *gb)
+{
+    enum { LINE = 160 * 136, SIZE = 160 * 8 };
+    uint32_t line[SIZE];
+    unsigned black = 0, changes = 0, start = frame_number;
+    bool sound = false;
+    memcpy(line, pixels + LINE, sizeof(line));
+    memset(requests, 0, sizeof(requests));
+    GB_set_key_state(gb, GB_KEY_A, true);
+    while ((!requests[3] || pending_capture) && frame_number < start + 300) {
+        frames(gb, 1);
+        if (frame_number == start + 4) GB_set_key_state(gb, GB_KEY_A, false);
+        sound |= !requests[2] && GB_read_memory(gb, 0xFF26) & 0x0F;
+        black += black_frame();
+        if (memcmp(line, pixels + LINE, sizeof(line))) changes++;
+        memcpy(line, pixels + LINE, sizeof(line));
+        if (requests[3] == 1 && exposed == 20) screenshot("build/tests/shutter-progress.png");
+    }
+    CHECK(requests[1] == 1 && requests[2] == 1 && requests[3] == 1, "three exposures were taken");
+    for (unsigned i = 0; i < 60; i++) frames(gb, 1), black += black_frame();
+    fprintf(stderr, "sound %d, %u changes of the status line, %u black frames\n", sound, changes, black);
+    CHECK(sound, "the shutter sounds at the first exposure");
+    CHECK(changes >= 3, "the status line follows each exposure");
+    CHECK(!black, "the screen stays on");
+}
+
+static void color_shutter_test(GB_gameboy_t *gb)
+{
+    unsigned options = symbol("_camera_state");
+    static uint8_t before[15 * 0x2000];
+    GB_write_memory(gb, symbol("_color_enabled"), 1);
+    exposure_frames = 30;
+    frames(gb, 60);
+    memcpy(before, sram + 0x2000, sizeof(before));
+    watch_shutter(gb);
+    screenshot("build/tests/shutter-confirm.png");
+    unsigned previews = requests[0];
+    press(gb, GB_KEY_B);
+    frames(gb, 120);
+    CHECK(!memcmp(before, sram + 0x2000, sizeof(before)), "a discarded photo changes nothing in the roll");
+    CHECK(requests[0] > previews, "live view resumes after a discarded photo");
+    watch_shutter(gb);
+    confirm_photo(gb);
+    GB_write_memory(gb, options + 4, GB_read_memory(gb, options + 4) & ~8);
+    watch_shutter(gb);
+    CHECK(photo_count() == 6, "with confirmation off, the photo is saved at once");
+    stock_checksums();
+    fprintf(stderr, "PASS: a color photo sounds, shows its progress and asks before saving\n");
+}
+
+/* Holding Start in manual mode takes one automatic exposure step per picture. */
+static void auto_once_test(GB_gameboy_t *gb)
+{
+    unsigned options = symbol("_camera_state"), black = 0;
+    press(gb, GB_KEY_B);
+    GB_write_memory(gb, options, GB_read_memory(gb, options) & 0xF0);
+    press(gb, GB_KEY_A);
+    frames(gb, 60);
+    for (unsigned i = 0; i < 6; i++) press(gb, GB_KEY_DOWN);
+    unsigned before = sensor[2] << 8 | sensor[3];
+    GB_set_key_state(gb, GB_KEY_START, true);
+    for (unsigned i = 0; i < 120; i++) frames(gb, 1), black += black_frame();
+    GB_set_key_state(gb, GB_KEY_START, false);
+    for (unsigned i = 0; i < 60; i++) frames(gb, 1), black += black_frame();
+    fprintf(stderr, "exposure %u to %u, %u black frames\n", before, sensor[2] << 8 | sensor[3], black);
+    CHECK((sensor[2] << 8 | sensor[3]) != (int)before, "Start adjusts the exposure");
+    CHECK(!black, "the screen stays on while the exposure settles");
+    fprintf(stderr, "PASS: one-time automatic exposure does not flash\n");
+}
+
 static void filter_exposure_test(GB_gameboy_t *gb)
 {
     check_filter_exposures();
@@ -901,6 +992,7 @@ static void filter_exposure_test(GB_gameboy_t *gb)
     frames(gb, 200);
     press(gb, GB_KEY_A);
     frames(gb, 1300);
+    confirm_photo(gb);
     CHECK(photo_count() == 6, "second color photo captured");
     check_filter_exposures();
     stock_checksums();
@@ -1330,7 +1422,7 @@ int main(int argc, char **argv)
     char listed[40];
     snprintf(listed, sizeof(listed), " %s ", scenario);
     CHECK((shooting && strstr(shoot_scenarios, listed)) || !strcmp(scenario, "flash-load") || !strcmp(scenario, "flash-view") || !strcmp(scenario, "flash-restore") || !strcmp(scenario, "flash-full") ||
-          !strcmp(scenario, "browse") || !strcmp(scenario, "auto-dither") || !strcmp(scenario, "timer") || !strcmp(scenario, "timer-popup") || !strcmp(scenario, "speed-action") || !strcmp(scenario, "repair") || !strcmp(scenario, "vblank-wait") || !strcmp(scenario, "last-slots") || !strcmp(scenario, "filter-exposure") || !strcmp(scenario, "normal") || !strcmp(scenario, "color") || !strcmp(scenario, "filters") ||
+          !strcmp(scenario, "browse") || !strcmp(scenario, "auto-dither") || !strcmp(scenario, "timer") || !strcmp(scenario, "timer-popup") || !strcmp(scenario, "speed-action") || !strcmp(scenario, "repair") || !strcmp(scenario, "vblank-wait") || !strcmp(scenario, "color-shutter") || !strcmp(scenario, "auto-once") || !strcmp(scenario, "last-slots") || !strcmp(scenario, "filter-exposure") || !strcmp(scenario, "normal") || !strcmp(scenario, "color") || !strcmp(scenario, "filters") ||
           !strcmp(scenario, "cancel") || !strcmp(scenario, "no-space") || !strcmp(scenario, "bad-version") ||
           !strcmp(scenario, "compat") || !strcmp(scenario, "gray") || !strcmp(scenario, "fresh") ||
           !strcmp(scenario, "fresh-zero") || !strcmp(scenario, "fresh-color") || !strcmp(scenario, "fresh-sensor") || !strcmp(scenario, "stress") ||
@@ -1452,11 +1544,13 @@ int main(int argc, char **argv)
     CHECK(invalid_requests == 0, "preview exposure contains RGB? version 1 request");
     CHECK(requests[0] > 0, "ordinary brightness preview observed");
     CHECK(requests[1] + requests[2] + requests[3] == 0, "Color off does not request an RGB exposure");
-    if (!strcmp(scenario, "auto-dither") || !strncmp(scenario, "timer", 5) || !strcmp(scenario, "speed-action") || !strcmp(scenario, "repair") || !strcmp(scenario, "vblank-wait")) {
+    if (!strcmp(scenario, "auto-dither") || !strncmp(scenario, "timer", 5) || !strcmp(scenario, "speed-action") || !strcmp(scenario, "repair") || !strcmp(scenario, "vblank-wait") || !strcmp(scenario, "color-shutter") || !strcmp(scenario, "auto-once")) {
         if (!strcmp(scenario, "auto-dither")) auto_dither_test(gb);
         else if (!strcmp(scenario, "speed-action")) speed_action_test(gb);
         else if (!strcmp(scenario, "repair")) repair_test(gb);
         else if (!strcmp(scenario, "vblank-wait")) vblank_wait_test(gb);
+        else if (!strcmp(scenario, "color-shutter")) color_shutter_test(gb);
+        else if (!strcmp(scenario, "auto-once")) auto_once_test(gb);
         else if (!strcmp(scenario, "timer")) timer_test(gb);
         else timer_popup_test(gb);
         GB_free(gb); GB_dealloc(gb);
@@ -1496,6 +1590,7 @@ int main(int argc, char **argv)
             GB_free(gb); GB_dealloc(gb);
             return 0;
         }
+        confirm_photo(gb);
         if (!strcmp(scenario, "last-slots")) {
             free(before);
             CHECK(photo_count() == 30, "a color photo fills the last three slots");

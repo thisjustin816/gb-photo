@@ -173,6 +173,9 @@ extern camera_mode_settings_t current_settings[N_CAMERA_MODES];
 extern bool recording_video;
 
 void display_last_seen(bool restore) BANKED;
+void camera_shutter_sound(void) BANKED;
+// Asks to keep or discard the photo on screen when the settings and the trigger call for it. Returns false to discard.
+bool camera_confirm_save(void) BANKED;
 
 extern camera_shadow_regs_t SHADOW;
 

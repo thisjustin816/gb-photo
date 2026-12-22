@@ -12,7 +12,7 @@ SAVE ?= assets/photo.sav
 CGB_BOOT ?=
 LEGACY_ROM ?=
 LEGACY_SYMBOLS ?=
-SCENARIOS := font-boundary transitions ui fresh fresh-zero fresh-color fresh-sensor repair normal auto-dither timer timer-popup vblank-wait speed-action color filters filter-exposure bad-version cancel-red cancel cancel-blue no-space last-slots repeat repeat-stop repeat-full repeat-print-stop repeat-transfer bracket bracket-large bracket-filters bracket-cancel bracket-space bracket-print bracket-print-none bracket-transfer browse flash-load flash-view flash-restore flash-full shuffled incomplete duplicate neutral stress
+SCENARIOS := font-boundary transitions ui fresh fresh-zero fresh-color fresh-sensor repair normal auto-dither timer timer-popup vblank-wait speed-action auto-once color-shutter color filters filter-exposure bad-version cancel-red cancel cancel-blue no-space last-slots repeat repeat-stop repeat-full repeat-print-stop repeat-transfer bracket bracket-large bracket-filters bracket-cancel bracket-space bracket-print bracket-print-none bracket-transfer browse flash-load flash-view flash-restore flash-full shuffled incomplete duplicate neutral stress
 
 .PHONY: all test
 all: $(HARNESS)

@@ -102,7 +102,7 @@ The **Transfer** protocol is very similar to standard printing. Only two packets
 
 ### Color photos (Game Boy Color and Advance)
 
-**Color**, below **Dithering** in the camera popup, defaults to **On** for new settings. A saved On or Off choice is preserved. With Color on, a shutter action saves one RGB group: red, green, then blue, using three of the 30 photo slots. Gain, edge processing, contrast, inversion and dithering stay fixed across the three exposures. Exposure stays fixed too, unless you set a change for a physical filter. Keep the scene and camera still.
+**Color**, below **Dithering** in the camera popup, defaults to **On** for new settings. A saved On or Off choice is preserved. With Color on, a shutter action saves one RGB group: red, green, then blue, using three of the 30 photo slots. Gain, edge processing, contrast, inversion and dithering stay fixed across the three exposures. Exposure stays fixed too, unless you set a change for a physical filter. Keep the scene and camera still. The shutter sounds at the start, a progress bar follows the three exposures, and the screen then shows the green one, which is the gray version in the gallery. If **Save confirmation** is on, you can keep or discard the photo there.
 
 The live preview remains the usual four shades in the selected palette. It always requests ordinary brightness, including while Color is on.
 
