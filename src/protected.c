@@ -278,6 +278,16 @@ bool check_and_try_repair(uint8_t * block, uint16_t size, fill_func_t * init) {
     return res;
 }
 
+// The checksum of this block is not documented, so two equal copies that hold data count as intact.
+static bool calibration_is_valid(void) {
+    uint8_t copy[sizeof(default_calibration)];
+    CAMERA_SWITCH_RAM(CALIBRATION_BANK);
+    memcpy(copy, &calibration, sizeof(copy));
+    if (!*copy || (*copy == 0xFF)) return false;
+    CAMERA_SWITCH_RAM(CALIBRATION_ECHO_BANK);
+    return !memcmp(copy, &calibration_echo, sizeof(copy));
+}
+
 uint8_t INIT_module_protected(void) BANKED {
     CAMERA_SWITCH_RAM(CAMERA_BANK_LAST_SEEN);
     if (check_and_try_repair(&prot_album,  ALBUM_LENGTH,  fill_zero)) protected_status |= PROTECTED_REPAIR_ALBUM;
@@ -289,7 +299,7 @@ uint8_t INIT_module_protected(void) BANKED {
         if (check_and_try_repair(&image0_owner, IMAGE0_OWNER_LENGTH, fill_zero)) protected_status |= PROTECTED_REPAIR_META;
         if (check_and_try_repair(&image1_owner, IMAGE1_OWNER_LENGTH, fill_zero)) protected_status |= PROTECTED_REPAIR_META;
     }
-    if (protected_status != PROTECTED_CORRECT) {
+    if ((protected_status != PROTECTED_CORRECT) && !calibration_is_valid()) {
         CAMERA_SWITCH_RAM(CALIBRATION_BANK);
         memcpy(&calibration, default_calibration, sizeof(default_calibration));
         CAMERA_SWITCH_RAM(CALIBRATION_ECHO_BANK);

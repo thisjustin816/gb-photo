@@ -1007,7 +1007,7 @@ static void browse_test(GB_gameboy_t *gb)
     CHECK(browse_shown(3, false), "the conversion resumes after the menu closes");
 
     tap(gb, GB_KEY_A);
-    frames(gb, 150);
+    frames(gb, 60);
     CHECK(GB_read_memory(gb, symbol("_CURRENT_PROGRAM_STATE")) == 2 && !*active, "thumbnails open before they are converted");
     screenshot("build/tests/browse-thumbnails-gray.png");
     for (unsigned move = 0; move < 3; move++) {
@@ -1021,7 +1021,7 @@ static void browse_test(GB_gameboy_t *gb)
     }
     for (waited = 0; waited < 600 && !*active; waited++) frames(gb, 1);
     fprintf(stderr, "ten color thumbnails finished after %u more frames\n", waited);
-    CHECK(waited < 500, "moving the cursor keeps the thumbnails already converted");
+    CHECK(waited < 200, "moving the cursor keeps the thumbnails already converted");
     frames(gb, 5);
     screenshot("build/tests/browse-thumbnails.png");
     for (unsigned photo = 0; photo < 10; photo++) for (unsigned x = 0; x < 32; x++) {
@@ -1184,6 +1184,140 @@ static void shoot_test(GB_gameboy_t *gb)
     fprintf(stderr, "PASS: %s saves %u color photos\n", scenario, photos);
 }
 
+/* A bright scene switches assisted and automatic exposure to another dither matrix. */
+static void auto_dither_test(GB_gameboy_t *gb)
+{
+    unsigned options = symbol("_camera_state");
+    press(gb, GB_KEY_B);
+    GB_write_memory(gb, options, (GB_read_memory(gb, options) & 0xF0) | 1); /* assisted mode */
+    press(gb, GB_KEY_A);
+    press(gb, GB_KEY_DOWN); /* loads the sensor registers of this mode */
+    press(gb, GB_KEY_UP);
+    unsigned exposure = sensor[2] << 8 | sensor[3];
+    uint8_t matrix[48];
+    memcpy(matrix, sensor + 6, sizeof(matrix));
+    for (unsigned i = 0; i < 6; i++) press(gb, GB_KEY_DOWN);
+    fprintf(stderr, "exposure %u to %u\n", exposure, sensor[2] << 8 | sensor[3]);
+    CHECK((sensor[2] << 8 | sensor[3]) < 96, "the exposure reaches the range for bright scenes");
+    CHECK(memcmp(matrix, sensor + 6, sizeof(matrix)), "a bright scene has its own dither matrix");
+    for (unsigned i = 0; i < 6; i++) press(gb, GB_KEY_UP);
+    CHECK((sensor[2] << 8 | sensor[3]) == (int)exposure, "the exposure returns to where it was");
+    CHECK(!memcmp(matrix, sensor + 6, sizeof(matrix)), "the dither matrix returns with the exposure");
+    fprintf(stderr, "PASS: dithering follows the exposure in both directions\n");
+}
+
+static void timer_test(GB_gameboy_t *gb)
+{
+    unsigned options = symbol("_camera_state"), timer = symbol("_camera_shutter_timer") - 0xC000;
+    GB_write_memory(gb, options, (GB_read_memory(gb, options) & 0x0F) | 1 << 4);
+    GB_write_memory(gb, options + 5, 10);
+    GB_write_memory(gb, options + 4, GB_read_memory(gb, options + 4) & ~8); /* no confirmation */
+    unsigned photos = photo_count(), start = frame_number;
+    GB_set_key_state(gb, GB_KEY_A, true);
+    while (!wram[timer] && frame_number < start + 60) frames(gb, 1);
+    GB_set_key_state(gb, GB_KEY_A, false);
+    CHECK(wram[timer] == 10, "A starts the timer");
+    start = frame_number;
+    while (wram[timer] && frame_number < start + 1000) frames(gb, 1);
+    fprintf(stderr, "a ten second timer took %u frames\n", frame_number - start);
+    CHECK(frame_number - start >= 598 && frame_number - start <= 602, "a timer second is 60 frames");
+    frames(gb, 120);
+    CHECK(photo_count() == photos + 1, "the timer takes one photo");
+    fprintf(stderr, "PASS: the timer is exact\n");
+}
+
+static void timer_popup_test(GB_gameboy_t *gb)
+{
+    unsigned options = symbol("_camera_state"), timer = symbol("_camera_shutter_timer") - 0xC000;
+    GB_write_memory(gb, options, (GB_read_memory(gb, options) & 0x0F) | 1 << 4);
+    GB_write_memory(gb, options + 5, 3);
+    GB_write_memory(gb, options + 4, GB_read_memory(gb, options + 4) & ~8); /* no confirmation */
+    unsigned photos = photo_count();
+    press(gb, GB_KEY_A);
+    CHECK(wram[timer], "A starts the timer");
+    press(gb, GB_KEY_SELECT);
+    frames(gb, 300);
+    screenshot("build/tests/timer-popup.png");
+    press(gb, GB_KEY_B);
+    frames(gb, 300);
+    screenshot("build/tests/timer-closed.png");
+    CHECK(photo_count() == photos, "opening the menu cancels the timer");
+    fprintf(stderr, "PASS: the menu cancels a running timer\n");
+}
+
+/* Everything that needs VBlank relies on sync_vblank() returning inside it. */
+static unsigned sync_entry, sync_return, sync_stack, sync_calls, sync_late;
+static void watch_sync(GB_gameboy_t *gb, uint16_t address, uint8_t opcode)
+{
+    (void)opcode;
+    if (address == sync_entry) {
+        sync_stack = GB_get_registers(gb)->sp;
+        sync_return = GB_read_memory(gb, sync_stack) | GB_read_memory(gb, sync_stack + 1) << 8;
+    } else if (sync_return && address == sync_return && GB_get_registers(gb)->sp == sync_stack + 2) {
+        unsigned line = GB_read_memory(gb, 0xFF44);
+        sync_calls++;
+        if (line < 144) sync_late++;
+        sync_return = 0;
+    }
+}
+
+static void vblank_wait_test(GB_gameboy_t *gb)
+{
+    sync_entry = symbol("_sync_vblank");
+    GB_set_execution_callback(gb, watch_sync);
+    press(gb, GB_KEY_B);
+    frames(gb, 3000);
+    GB_set_execution_callback(gb, NULL);
+    fprintf(stderr, "%u of %u waits ended outside VBlank\n", sync_late, sync_calls);
+    CHECK(sync_calls > 2900, "the menu waits for every frame");
+    CHECK(!sync_late, "a wait for VBlank ends inside it");
+    fprintf(stderr, "PASS: every wait for VBlank ends inside it\n");
+}
+
+/* Pic'n'Rec needs normal speed, so switching to double speed must drop every action that uses it. */
+static void speed_action_test(GB_gameboy_t *gb)
+{
+    unsigned options = symbol("_camera_state");
+    for (unsigned action = 5; action <= 7; action++) {
+        press(gb, GB_KEY_B);
+        GB_write_memory(gb, options + 1, (GB_read_memory(gb, options + 1) & 0xF0) | action);
+        GB_write_memory(gb, options + 4, GB_read_memory(gb, options + 4) & ~0x40);
+        for (unsigned i = 0; i < 3; i++) press(gb, GB_KEY_RIGHT);
+        press(gb, GB_KEY_A);
+        for (unsigned i = 0; i < 10; i++) press(gb, GB_KEY_DOWN);
+        press(gb, GB_KEY_A);
+        CHECK(GB_read_memory(gb, options + 4) & 0x40, "double speed is on");
+        CHECK(!(GB_read_memory(gb, options + 1) & 0x0F), "double speed returns the action to saving");
+        press(gb, GB_KEY_B);
+        for (unsigned i = 0; i < 3; i++) press(gb, GB_KEY_LEFT);
+        press(gb, GB_KEY_A);
+    }
+    fprintf(stderr, "PASS: double speed drops the Pic'n'Rec actions\n");
+}
+
+/* One damaged photo record must not cost the sensor calibration, which stock software cannot restore. */
+static void repair_test(GB_gameboy_t *gb)
+{
+    enum { CALIBRATION = 2 * 0x2000 + 0xFF2, ECHO = 8 * 0x2000 + 0x1FF2 };
+    uint8_t calibration[14];
+    CHECK(!memcmp(sram + CALIBRATION, sram + ECHO, sizeof(calibration)), "the fixture has two equal calibration copies");
+    memcpy(calibration, sram + CALIBRATION, sizeof(calibration));
+    for (unsigned damaged = 0; damaged < 2; damaged++) {
+        sram[4 * 0x2000 + 0xF10] ^= 0xFF;
+        sram[4 * 0x2000 + 0xF10 + 0x5C] ^= 0x55;
+        if (damaged) sram[CALIBRATION + 3] ^= 0x10;
+        CHECK(GB_save_battery(gb, "build/tests/repair.sav") == 0, "save the damaged roll");
+        GB_reset(gb);
+        CHECK(GB_load_battery(gb, "build/tests/repair.sav") == 0, "load the damaged roll");
+        frames(gb, 600);
+        CHECK(GB_read_memory(gb, symbol("_protected_status")) == (damaged ? 0x18 : 0x08), "only damaged blocks are reset");
+        CHECK(!memcmp(sram + CALIBRATION, sram + ECHO, sizeof(calibration)), "the calibration copies are equal again");
+        CHECK(!memcmp(sram + CALIBRATION, calibration, sizeof(calibration)) == !damaged, "an intact calibration survives a repair");
+        stock_checksums();
+    }
+    fprintf(stderr, "PASS: a repair keeps the sensor calibration\n");
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc >= 5 && argc <= 7, "usage: color_camera ROM SYMBOLS SAVE BOOT_ROM [SCENARIO] [cgb|agb|dmg]; see tests/sameboy/README.md");
@@ -1196,7 +1330,7 @@ int main(int argc, char **argv)
     char listed[40];
     snprintf(listed, sizeof(listed), " %s ", scenario);
     CHECK((shooting && strstr(shoot_scenarios, listed)) || !strcmp(scenario, "flash-load") || !strcmp(scenario, "flash-view") || !strcmp(scenario, "flash-restore") || !strcmp(scenario, "flash-full") ||
-          !strcmp(scenario, "browse") || !strcmp(scenario, "last-slots") || !strcmp(scenario, "filter-exposure") || !strcmp(scenario, "normal") || !strcmp(scenario, "color") || !strcmp(scenario, "filters") ||
+          !strcmp(scenario, "browse") || !strcmp(scenario, "auto-dither") || !strcmp(scenario, "timer") || !strcmp(scenario, "timer-popup") || !strcmp(scenario, "speed-action") || !strcmp(scenario, "repair") || !strcmp(scenario, "vblank-wait") || !strcmp(scenario, "last-slots") || !strcmp(scenario, "filter-exposure") || !strcmp(scenario, "normal") || !strcmp(scenario, "color") || !strcmp(scenario, "filters") ||
           !strcmp(scenario, "cancel") || !strcmp(scenario, "no-space") || !strcmp(scenario, "bad-version") ||
           !strcmp(scenario, "compat") || !strcmp(scenario, "gray") || !strcmp(scenario, "fresh") ||
           !strcmp(scenario, "fresh-zero") || !strcmp(scenario, "fresh-color") || !strcmp(scenario, "fresh-sensor") || !strcmp(scenario, "stress") ||
@@ -1318,6 +1452,16 @@ int main(int argc, char **argv)
     CHECK(invalid_requests == 0, "preview exposure contains RGB? version 1 request");
     CHECK(requests[0] > 0, "ordinary brightness preview observed");
     CHECK(requests[1] + requests[2] + requests[3] == 0, "Color off does not request an RGB exposure");
+    if (!strcmp(scenario, "auto-dither") || !strncmp(scenario, "timer", 5) || !strcmp(scenario, "speed-action") || !strcmp(scenario, "repair") || !strcmp(scenario, "vblank-wait")) {
+        if (!strcmp(scenario, "auto-dither")) auto_dither_test(gb);
+        else if (!strcmp(scenario, "speed-action")) speed_action_test(gb);
+        else if (!strcmp(scenario, "repair")) repair_test(gb);
+        else if (!strcmp(scenario, "vblank-wait")) vblank_wait_test(gb);
+        else if (!strcmp(scenario, "timer")) timer_test(gb);
+        else timer_popup_test(gb);
+        GB_free(gb); GB_dealloc(gb);
+        return 0;
+    }
     if (shooting) {
         shoot_test(gb);
         GB_free(gb); GB_dealloc(gb);
@@ -1443,7 +1587,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "Conversion took %u frames\n", first_active_frame - conversion_frame);
         if (renderer_test) renderer_pixels(gb, bases, !strcmp(scenario, "neutral"));
         else screen_bars();
-        CHECK(first_active_frame && first_active_frame - conversion_frame < 300, "on-device conversion finishes within five seconds");
+        CHECK(first_active_frame && first_active_frame - conversion_frame < 210, "on-device conversion finishes within three and a half seconds");
         fprintf(stderr, "PASS: conversion in %u frames; %u HiColor palette writes in HBlank at double speed; saved hicolor.png\n",
                 first_active_frame - conversion_frame, palette_writes);
         press(gb, GB_KEY_SELECT);
