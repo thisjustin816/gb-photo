@@ -131,7 +131,7 @@ The renderer chooses four representative colors for each 32-pixel-wide, staggere
 python3 utils/export_color.py photo.sav -o pictures --scale 4
 ```
 
-Give it the 128 KiB save read from the cartridge or written by an emulator to export the camera roll. Give it a dump of the whole flash cartridge instead to export the color photos in every stored roll. `--scale` enlarges by a whole number from 1 to 16. The PNG uses the photo's own red, green and blue levels, without the four-colors-per-strip limit of the Game Boy screen. Ordinary photos and incomplete groups are skipped.
+Give it the 128 KiB save read from the cartridge or written by an emulator to export the camera roll. Give it a dump of the whole flash cartridge instead to export the color photos in every stored roll. `--scale` enlarges by a whole number from 1 to 16. The PNG uses the photo's own red, green and blue levels, without the four-colors-per-strip limit of the Game Boy screen. Ordinary photos and incomplete groups are skipped. `--merge` also averages the photos of each AEB bracket into one picture with more levels per color.
 
 ### Owner informations...
 - Gives access the owner informations entered in the save via the regular camera.

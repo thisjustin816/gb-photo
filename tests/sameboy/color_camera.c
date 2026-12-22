@@ -1180,6 +1180,7 @@ static void shoot_test(GB_gameboy_t *gb)
         CHECK(link_bits / 8 < photos * 3 * 3700, "nothing else is sent");
     }
     stock_checksums();
+    CHECK(GB_save_battery(gb, "build/tests/shoot.sav") == 0, "save the series");
     fprintf(stderr, "PASS: %s saves %u color photos\n", scenario, photos);
 }
 

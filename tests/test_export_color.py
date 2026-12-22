@@ -92,6 +92,22 @@ class ExportColor(unittest.TestCase):
             self.assertIn("no color photos found", result.stderr)
             self.assertFalse(images)
 
+    def test_merge_brackets(self):
+        photos = [([n * 3, n * 3 + 1, n * 3 + 2], color, color, n + 1) for n, color in
+                  enumerate([(3, 3, 3), (3, 0, 2), (0, 0, 1), RED, RED, RED])]
+        roll = make_roll(photos)
+        # An AEB shot of three photos with its own filter changes, then three photos from Repeat.
+        for photo, exposures in enumerate([(3500, 7000, 14000), (4000, 8000, 16000), (4500, 9000, 18000)] + [(4000, 8000, 16000)] * 3):
+            for channel, exposure in enumerate(exposures):
+                start = 0x2000 + (photo * 3 + channel) * 0x1000 + 0xECA
+                roll[start:start + 2] = exposure.to_bytes(2, "big")
+        result, images = self.export(roll, "--merge")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([name for name in images if "bracket" in name], ["photo-camera-bracket-01.png"])
+        self.assertEqual(len(images), 7)
+        self.assertEqual(images["photo-camera-bracket-01.png"].getpixel((60, 60)), (85, 170, 85))
+        self.assertEqual(len(self.export(roll)[1]), 6)
+
     def test_short_file(self):
         result, images = self.export(bytes(0x8000))
         self.assertNotEqual(result.returncode, 0)
