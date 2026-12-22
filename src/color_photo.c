@@ -12,16 +12,21 @@
 #include "color_photo.h"
 #include "compat.h"
 #include "gbcamera.h"
+#include "gbprinter.h"
 #include "joy.h"
+#include "linkcable.h"
 #include "menu_codes.h"
 #include "menu_msgbox.h"
+#include "musicmanager.h"
 #include "protected.h"
+#include "remote.h"
 #include "state_camera.h"
 #include "state_flasher.h"
 #include "state_gallery.h"
 #include "systemhelpers.h"
 
 #include "misc_assets.h"
+#include "sound_error.h"
 
 static volatile uint8_t AT(COLOR_REQUEST_ADDRESS) request[16];
 static uint8_t AT(0xA0E0) color_options[6];
@@ -220,6 +225,11 @@ static bool filter_prompt(uint8_t channel, uint16_t base) {
     return !(key & J_B);
 }
 
+static void show_progress(uint8_t done, uint8_t total) {
+    misc_render_progressbar((uint16_t)done * PRN_MAX_PROGRESS / total, PRN_MAX_PROGRESS, text_buffer);
+    menu_text_out(0, 17, HELP_CONTEXT_WIDTH, WHITE_ON_BLACK, ITEM_DEFAULT, text_buffer);
+}
+
 static bool exposure(uint8_t channel) {
     color_request(channel);
     SHADOW.CAM_REG_CAPTURE = CAM_REG_CAPTURE = CAM00F_POSITIVE | CAM00F_CAPTURING;
@@ -231,55 +241,131 @@ static bool exposure(uint8_t channel) {
     return !canceled;
 }
 
-bool color_capture(void) BANKED {
-    static uint16_t channel_exposures[COLOR_CHANNELS];
-    bool captured = false;
-    if (images_free() < COLOR_CHANNELS) {
-        MessageBox("Need 3 free slots!");
+static uint16_t shot_exposure(uint16_t value, uint8_t channel, bool filters) {
+    return filters ? filter_exposure(value, filter_ev[channel]) : value;
+}
+
+static const uint16_t *bracket_exposures;
+static uint8_t bracket_shots, photos_saved;
+
+void color_bracket(const uint16_t *exposures, uint8_t shots) BANKED {
+    bracket_exposures = exposures;
+    bracket_shots = shots;
+}
+
+// Saves one color photo per exposure, or none.
+static bool color_capture(const uint16_t *exposures, uint8_t shots) {
+    static uint8_t message[20];
+    uint8_t total = shots * COLOR_CHANNELS, done = 0;
+    if (images_free() < total) {
+        sprintf(message, "Need %hd free slots!", (uint8_t)total);
+        PLAY_SFX(sound_error);
+        MessageBox(message);
         return false;
     }
     while (image_is_capturing());
     JOYPAD_RESET();
-    bool filters = false;
-    uint16_t base = SETTING(current_exposure);
-    for (uint8_t channel = 1; channel <= COLOR_CHANNELS; channel++) {
+    bool filters = false, saved = false;
+    uint16_t base = exposures[shots >> 1];
+    for (; done != total; done++) {
+        // A host sees whole photos in turn. With filters, one filter takes every exposure before the next goes on.
+        uint8_t channel = done % COLOR_CHANNELS, shot = done / COLOR_CHANNELS;
         if (!filters) {
-            if (!exposure(channel)) break;
+            if (!channel) camera_shutter_sound();
+            show_progress(done, total);
+            exposure_set(exposures[shot]);
+            if (!exposure(channel + 1)) break;
             filters = !color_host_replied();
+            if (filters && done && shots != 1) break;
         }
         if (filters) {
-            if (!filter_prompt(channel, base) || !exposure(channel)) break;
+            channel = done / shots, shot = done % shots;
+            if (!shot && !filter_prompt(channel + 1, base)) break;
+            camera_shutter_sound();
+            show_progress(done, total);
+            exposure_set(shot_exposure(exposures[shot], channel, true));
+            if (!exposure(channel + 1)) break;
         }
-        channel_exposures[channel - 1] = SETTING(current_exposure);
+        // the green exposure is the gray version that the gallery shows
+        if (channel == 1) display_last_seen(false);
         get_flipped_last_seen_image(OPTION(flip_live_view), true);
-        color_buffer_write(COLOR_STAGE_BANK + channel - 1, 0, CAMERA_IMAGE_SIZE);
-        captured = (channel == COLOR_CHANNELS);
+        if (shots == 1) {
+            color_buffer_write(COLOR_STAGE_BANK + channel, 0, CAMERA_IMAGE_SIZE);
+        } else {
+            // Several photos exceed the work RAM, so they wait in the free slots that will hold them.
+            uint8_t slot = VECTOR_GET(free_slots, VECTOR_LEN(free_slots) - 1 - (shot * COLOR_CHANNELS + channel));
+            color_marker_clear(slot);
+            CAMERA_SWITCH_RAM((slot >> 1) + 1);
+            memcpy((slot & 1) ? image_second : image_first, frame_buffer, CAMERA_IMAGE_SIZE);
+        }
     }
     if (filters) filter_ev_save();
-    if (!captured) {
-        exposure_set(base);
-        return false;
-    }
-    uint16_t id = color_next_group_id();
-    for (uint8_t channel = 0; channel != COLOR_CHANNELS; channel++) {
-        uint8_t slot = VECTOR_POP(free_slots);
-        color_buffer_read(COLOR_STAGE_BANK + channel, 0, CAMERA_IMAGE_SIZE);
-        CAMERA_SWITCH_RAM((slot >> 1) + 1);
-        memcpy((slot & 1) ? image_second : image_first, frame_buffer, CAMERA_IMAGE_SIZE);
-        protected_generate_thumbnail(slot);
-        exposure_set(channel_exposures[channel]);
-        protected_capture_metadata_write(slot);
-        uint8_t *data = marker(slot);
-        memcpy(data, "RGB\x01", 4);
-        data[4] = channel + 1;
-        data[5] = id;
-        data[6] = id >> 8;
-        protected_modify_slot(slot, images_taken());
-        VECTOR_ADD(used_slots, slot);
+    if (done == total) show_progress(total, total);
+    if (done == total && camera_confirm_save()) {
+        for (uint8_t shot = 0; shot != shots; shot++) {
+            uint16_t id = color_next_group_id();
+            for (uint8_t channel = 0; channel != COLOR_CHANNELS; channel++) {
+                uint8_t slot = VECTOR_POP(free_slots);
+                if (shots == 1) {
+                    color_buffer_read(COLOR_STAGE_BANK + channel, 0, CAMERA_IMAGE_SIZE);
+                    CAMERA_SWITCH_RAM((slot >> 1) + 1);
+                    memcpy((slot & 1) ? image_second : image_first, frame_buffer, CAMERA_IMAGE_SIZE);
+                }
+                protected_generate_thumbnail(slot);
+                exposure_set(shot_exposure(exposures[shot], channel, filters));
+                protected_capture_metadata_write(slot);
+                uint8_t *data = marker(slot);
+                memcpy(data, "RGB\x01", 4);
+                data[4] = channel + 1;
+                data[5] = id;
+                data[6] = id >> 8;
+                protected_modify_slot(slot, images_taken());
+                VECTOR_ADD(used_slots, slot);
+            }
+        }
+        color_gallery_refresh();
+        saved = true;
     }
     exposure_set(base);
-    color_gallery_refresh();
-    return true;
+    return saved;
+}
+
+bool color_shoot(void) BANKED {
+    uint16_t exposure = SETTING(current_exposure);
+    uint8_t shots = bracket_shots;
+    bracket_shots = 0;
+    photos_saved = shots ? shots : 1;
+    return color_capture(shots ? bracket_exposures : &exposure, photos_saved);
+}
+
+bool color_output(void) BANKED {
+    uint8_t shots = photos_saved;
+    bool print = false, stopped = false;
+    switch (OPTION(after_action)) {
+        case after_action_print:
+        case after_action_printsave:
+        case after_action_printpicnrec:
+            print = true;
+        case after_action_transfer:
+        case after_action_transfersave:
+            break;
+        default:
+            return true;
+    }
+    remote_activate(REMOTE_DISABLED);
+    if (!print) {
+        linkcable_transfer_reset();
+    } else if (gbprinter_detect(PRINTER_DETECT_TIMEOUT) != PRN_STATUS_OK) {
+        PLAY_SFX(sound_error);
+        shots = 0;
+    }
+    for (; shots && !stopped; shots--) {
+        uint8_t photo = gallery_count() - shots;
+        if (print) stopped = !gallery_print_picture(photo, OPTION(print_frame_idx));
+        else gallery_transfer_picture(photo);
+    }
+    remote_activate(REMOTE_ENABLED);
+    return !stopped;
 }
 
 #endif

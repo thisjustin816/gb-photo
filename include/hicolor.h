@@ -7,13 +7,17 @@
 
 #if defined(COLOR_PHOTOS)
 extern bool hicolor_active;
-extern bool hicolor_deferred;
 extern bool hicolor_pending;
 void hicolor_scanline(void) NONBANKED;
-void hicolor_begin(uint8_t key) BANKED;
-bool hicolor_draw(uint8_t slot, uint8_t x, uint8_t y, bool thumbnail) BANKED;
-// Draws a complete group from the flash roll starting at rom_bank, or from SRAM when rom_bank is 0.
-void hicolor_draw_group(const uint8_t *channels, uint8_t rom_bank, uint8_t x, uint8_t y, bool thumbnail) BANKED;
+// A color view is waiting for its conversion. The screen shows its gray version meanwhile.
+extern bool hicolor_waiting;
+// Starts or resumes the view named by key. Returns true when its conversion is complete.
+bool hicolor_begin(uint8_t key) BANKED;
+// Converts one photo of the view, from the flash roll starting at rom_bank, or from SRAM when rom_bank is 0.
+// "index" names the photo within the view. Returns false when a button press interrupts the conversion.
+bool hicolor_draw(const uint8_t *channels, uint8_t rom_bank, uint8_t index, uint8_t x, uint8_t y, bool thumbnail) BANKED;
+// Shows a complete view, or leaves it waiting.
+void hicolor_end(bool complete) BANKED;
 void hicolor_start(void) BANKED;
 void hicolor_stop(void) BANKED;
 void hicolor_invalidate(void) BANKED;

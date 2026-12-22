@@ -88,7 +88,9 @@ void menu_draw_shadow(const menu_t * menu) {
 
 uint8_t menu_redraw(const menu_t * menu, uint8_t * param, const menu_item_t * selection) {
     uint8_t result;
-    color_ui_begin();
+    // a menu of plain text lines changes no more than those lines, so the screen stays on
+    bool blank = (menu->width || menu->onShow);
+    if (blank) color_ui_begin();
     hide_sprites_range(0, MAX_HARDWARE_SPRITES);
 
     // call onShow handler if present
@@ -110,7 +112,7 @@ uint8_t menu_redraw(const menu_t * menu, uint8_t * param, const menu_item_t * se
         }
     }
 
-    color_ui_end();
+    if (blank) color_ui_end();
     return result;
 }
 

@@ -472,6 +472,17 @@ uint8_t onSettingsMenuItemProps(const struct menu_t * menu, const struct menu_it
     }
 }
 
+static void reset_picnrec_action(void) {
+    switch (OPTION(after_action)) {
+        case after_action_picnrec:
+        case after_action_printpicnrec:
+        case after_action_picnrec_video:
+            OPTION(after_action) = after_action_save;
+        default:
+            break;
+    }
+}
+
 void menu_settings_execute(void) BANKED {
     uint8_t menu_result;
     settings_menu_repaint = true;
@@ -541,7 +552,7 @@ void menu_settings_execute(void) BANKED {
                         fade_out_modal();
                         if (OPTION(double_speed)) {
                             CPU_FAST();
-                            if ((OPTION(after_action) == after_action_picnrec) || (OPTION(after_action) == after_action_picnrec_video)) OPTION(after_action) = after_action_save;
+                            reset_picnrec_action();
                         } else CPU_SLOW();
                         music_setup_timer_ex(_is_CPU_FAST);
                         fade_in_modal();
@@ -567,7 +578,7 @@ void menu_settings_execute(void) BANKED {
                             fade_in_modal();
                         }
                     } else {
-                        if ((OPTION(after_action) == after_action_picnrec) || (OPTION(after_action) == after_action_picnrec_video)) OPTION(after_action) = after_action_save;
+                        reset_picnrec_action();
                     }
                     save_camera_state();
                     settings_menu_repaint = true;

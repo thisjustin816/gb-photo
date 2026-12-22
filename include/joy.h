@@ -67,6 +67,15 @@ inline uint8_t KEY_DOWN(uint8_t key) {
     return (joy & key);
 }
 
+// Reports a button that the next PROCESS_INPUT() will see, so long work can stop for it.
+inline uint8_t JOYPAD_PENDING(void) {
+#if (INT_DRIVEN_JOYPAD==1)
+    return joy_isr_value;
+#else
+    return JOYPAD_POLL();
+#endif
+}
+
 inline void JOYPAD_RESET(void) {
     joy = old_joy = 0;
 #if (INT_DRIVEN_JOYPAD==1)

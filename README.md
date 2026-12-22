@@ -102,15 +102,22 @@ The **Transfer** protocol is very similar to standard printing. Only two packets
 
 ### Color photos (Game Boy Color and Advance)
 
-**Color**, below **Dithering** in the camera popup, defaults to **On** for new settings. A saved On or Off choice is preserved. With Color on, a shutter action saves one RGB group: red, green, then blue, using three of the 30 photo slots. Gain, edge processing, contrast, inversion and dithering stay fixed across the three exposures. Exposure stays fixed too, unless you set a change for a physical filter. Keep the scene and camera still.
+**Color**, below **Dithering** in the camera popup, defaults to **On** for new settings. A saved On or Off choice is preserved. With Color on, a shutter action saves one RGB group: red, green, then blue, using three of the 30 photo slots. Gain, edge processing, contrast, inversion and dithering stay fixed across the three exposures. Exposure stays fixed too, unless you set a change for a physical filter. Keep the scene and camera still. The shutter sounds at the start, a progress bar follows the three exposures, and the screen then shows the green one, which is the gray version in the gallery. If **Save confirmation** is on, you can keep or discard the photo there.
 
-The live preview remains the usual four shades in the selected palette. It always requests ordinary brightness, including while Color is on. HiColor conversion runs when a saved color photo or its thumbnail is opened. A progress bar appears during conversion; the result stays cached while that photo or thumbnail page remains open. Menus and printing pause HiColor, and closing a menu restores the cached view.
+The live preview remains the usual four shades in the selected palette. It always requests ordinary brightness, including while Color is on.
+
+A saved color photo opens at once in gray, from its green channel, and turns to color about two seconds later. Thumbnails do the same. The buttons keep working during the conversion: moving to another photo skips it, and opening a menu or moving the thumbnail cursor pauses it. The result stays cached while that photo or thumbnail page remains open. Menus and printing pause HiColor, and closing a menu restores the cached view.
 
 An emulator implementing the [RGB camera handshake](#rgb-camera-handshake) supplies the three channels automatically. Otherwise Photo! DX discards the initial test exposure and asks for the **Red**, **Green** and **Blue filter** in turn, with a live view on screen. Put the requested filter over the lens, use **Up** and **Down** to brighten or darken it, then press **A**. **B** cancels the entire group.
 
 Each press changes that filter's exposure by a quarter stop, up to 4 stops either way, relative to the exposure the camera had when you pressed the shutter. Use it when one filter passes less light than the others. The three changes are saved and offered again for the next photo, and each saved channel records the exposure it was taken with. The camera's own exposure returns afterward. No photo slots are written until all three channels finish. Fewer than three free slots produces **Need 3 free slots!**.
 
-Color capture saves a single group and ends the current repeat or AEB sequence. Camera Print and Transfer actions do not run during this capture; use the gallery afterward. Video actions continue to use ordinary brightness captures.
+The camera's triggers and actions work with Color on:
+
+- **Timer** and **Repeat** take a color photo each time. A full roll or the B button ends the series.
+- **AEB mode** takes one color photo per exposure, so three steps save 7 photos in 21 slots. Color brackets stop at four steps, because 9 photos already fill 27 of the 30 slots. The bracket starts only when every photo fits, and canceling it keeps none of them. With physical filters, each filter goes on once and takes every exposure before the next prompt.
+- **Print** and **Save & Print** print the green channel of each new photo. **Transfer** and **Save & Transfer** send its three images in RGB order. The photo is saved to the roll with every action. Pressing B while printing ends a repeat series.
+- Video actions continue to use ordinary brightness captures.
 
 The gallery and thumbnail view show a complete group once. Deleting it asks for confirmation and removes all three channels. Printing a group prints its green channel. Transferring a group sends three ordinary grayscale images in RGB order. To get one color image, [export it from a save](#export-color-photos-to-a-computer). Older upstream Photo! releases show the three channels separately.
 
@@ -124,7 +131,7 @@ The renderer chooses four representative colors for each 32-pixel-wide, staggere
 python3 utils/export_color.py photo.sav -o pictures --scale 4
 ```
 
-Give it the 128 KiB save read from the cartridge or written by an emulator to export the camera roll. Give it a dump of the whole flash cartridge instead to export the color photos in every stored roll. `--scale` enlarges by a whole number from 1 to 16. The PNG uses the photo's own red, green and blue levels, without the four-colors-per-strip limit of the Game Boy screen. Ordinary photos and incomplete groups are skipped.
+Give it the 128 KiB save read from the cartridge or written by an emulator to export the camera roll. Give it a dump of the whole flash cartridge instead to export the color photos in every stored roll. `--scale` enlarges by a whole number from 1 to 16. The PNG uses the photo's own red, green and blue levels, without the four-colors-per-strip limit of the Game Boy screen. Ordinary photos and incomplete groups are skipped. `--merge` also averages the photos of each AEB bracket into one picture with more levels per color.
 
 ### Owner informations...
 - Gives access the owner informations entered in the save via the regular camera.

@@ -106,6 +106,15 @@ void gallery_delete_picture(uint8_t image_no) BANKED {
     hicolor_invalidate();
 }
 
+#if defined(COLOR_PHOTOS)
+static void color_picture(const uint8_t *channels, uint8_t key, bool cached_only) {
+    bool complete = hicolor_begin(key);
+    if (complete || !cached_only) complete = hicolor_draw(channels, 0, 0, IMAGE_DISPLAY_X, IMAGE_DISPLAY_Y, false);
+    if (complete) show_gallery_help();
+    hicolor_end(complete);
+}
+#endif
+
 static uint8_t draw_picture(uint8_t image_no) {
     hicolor_stop();
     sync_vblank();
@@ -117,20 +126,18 @@ static uint8_t draw_picture(uint8_t image_no) {
 
     uint8_t image_index = gallery_slot(displayed_index);
 #if defined(COLOR_PHOTOS)
-    uint8_t channels[COLOR_CHANNELS];
-    if (color_group_read(image_index, channels)) {
-        hicolor_begin(image_index);
-        hicolor_draw(image_index, IMAGE_DISPLAY_X, IMAGE_DISPLAY_Y, false);
-        show_gallery_help();
-        hicolor_start();
-        return displayed_index;
-    }
+    uint8_t channels[COLOR_CHANNELS], key = image_index;
+    bool color = color_group_read(image_index, channels);
+    if (color) image_index = channels[1]; else hicolor_waiting = false;
 #endif
     CAMERA_SWITCH_RAM((image_index >> 1) + 1);
     screen_load_image(IMAGE_DISPLAY_X, IMAGE_DISPLAY_Y, CAMERA_IMAGE_TILE_WIDTH, CAMERA_IMAGE_TILE_HEIGHT, ((image_index & 1) ? image_second : image_first));
 
     sync_vblank();
     screen_restore_rect(IMAGE_DISPLAY_X, IMAGE_DISPLAY_Y, CAMERA_IMAGE_TILE_WIDTH, CAMERA_IMAGE_TILE_HEIGHT);
+#if defined(COLOR_PHOTOS)
+    if (color) color_picture(channels, key, true);
+#endif
 
     return displayed_index;
 }
@@ -441,16 +448,9 @@ uint8_t INIT_state_gallery(void) BANKED {
 }
 
 uint8_t ENTER_state_gallery(void) BANKED {
-#if defined(COLOR_PHOTOS)
-    hicolor_deferred = true;
-#endif
     OPTION(gallery_picture_idx) = refresh_screen();
     gbprinter_set_handler(onPrinterProgress, BANK(state_gallery));
     fade_in_modal();
-#if defined(COLOR_PHOTOS)
-    hicolor_deferred = false;
-    hicolor_start();
-#endif
     JOYPAD_RESET();
     return 0;
 }
@@ -563,6 +563,13 @@ uint8_t UPDATE_state_gallery(void) BANKED {
         // run Main Menu
         if (!menu_main_execute()) refresh_screen();
     }
+#if defined(COLOR_PHOTOS)
+    else if (hicolor_waiting) {
+        uint8_t channels[COLOR_CHANNELS], slot = gallery_slot(OPTION(gallery_picture_idx));
+        color_group_read(slot, channels);
+        color_picture(channels, slot, false);
+    }
+#endif
     return TRUE;
 }
 

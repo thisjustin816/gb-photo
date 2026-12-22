@@ -185,7 +185,8 @@ void RENDER_REGS_FROM_EXPOSURE(void) {
     // Gain 20.0dB or 4 | vRef +96 mV | 2-D edge mode        | Exposure time range from  282ms to  32ms
     // Gain 26.0dB or 8 | vRef -192 mV| 2-D edge mode        | Exposure time range from  573ms to 164ms
     // Gain 32.0dB or 10| vRef -416 mV| No edge Operation    | Exposure time range from 1048ms to 394ms
-    bool apply_dither;
+    // only the shortest exposures use the dither HIGH pattern
+    switch_e dither_low = true;
     uint16_t exposure = SETTING(current_exposure);
     if (_is_CPU_FAST) {
         if (exposure < TO_EXPOSURE_VALUE(1536)) {
@@ -193,29 +194,22 @@ void RENDER_REGS_FROM_EXPOSURE(void) {
             SETTING(edge_operation)     = 1;        // CAM01_EDGEOP_HORIZ
             SETTING(voltage_out)        = 64;
             SETTING(current_gain)       = 0;        // CAM01_GAIN_140
-            if (apply_dither = (SETTING(ditheringHighLight)))
-                SETTING(ditheringHighLight) = false;// dither HIGH
+            dither_low = false;
         } else if (exposure < TO_EXPOSURE_VALUE(64000)) {
             SETTING(edge_exclusive)     = true;     // CAM01F_EDGEEXCL_V_ON
             SETTING(edge_operation)     = 0;        // CAM01_EDGEOP_2D
             SETTING(voltage_out)        = 160;
             SETTING(current_gain)       = 0;        // CAM01_GAIN_140
-            if (apply_dither = (SETTING(ditheringHighLight)))
-                SETTING(ditheringHighLight) = true;// dither LOW
         } else if (exposure < TO_EXPOSURE_VALUE(564000)) {
             SETTING(edge_exclusive)     = true;     // CAM01F_EDGEEXCL_V_ON
             SETTING(edge_operation)     = 0;        // CAM01_EDGEOP_2D
             SETTING(voltage_out)        = 96;
             SETTING(current_gain)       = 4;        // CAM01_GAIN_200
-            if (apply_dither = (!SETTING(ditheringHighLight)))
-                SETTING(ditheringHighLight) = true; // dither LOW
         } else {
             SETTING(edge_exclusive)     = true;     // CAM01F_EDGEEXCL_V_ON
             SETTING(edge_operation)     = 0;        // CAM01_EDGEOP_2D
             SETTING(voltage_out)        = -192;
             SETTING(current_gain)       = 8;        // CAM01_GAIN_260
-            if (apply_dither = (!SETTING(ditheringHighLight)))
-                SETTING(ditheringHighLight) = true; // dither LOW
         }
     } else {
         if (exposure < TO_EXPOSURE_VALUE(768)) {
@@ -223,43 +217,37 @@ void RENDER_REGS_FROM_EXPOSURE(void) {
             SETTING(edge_operation)     = 1;        // CAM01_EDGEOP_HORIZ
             SETTING(voltage_out)        = 64;
             SETTING(current_gain)       = 0;        // CAM01_GAIN_140
-            if (apply_dither = (SETTING(ditheringHighLight)))
-                SETTING(ditheringHighLight) = false;// dither HIGH
+            dither_low = false;
         } else if (exposure < TO_EXPOSURE_VALUE(32000)) {
             SETTING(edge_exclusive)     = true;     // CAM01F_EDGEEXCL_V_ON
             SETTING(edge_operation)     = 0;        // CAM01_EDGEOP_2D
             SETTING(voltage_out)        = 160;
             SETTING(current_gain)       = 0;        // CAM01_GAIN_140
-            if (apply_dither = (SETTING(ditheringHighLight)))
-                SETTING(ditheringHighLight) = true;// dither LOW
         } else if (exposure < TO_EXPOSURE_VALUE(282000)) {
             SETTING(edge_exclusive)     = true;     // CAM01F_EDGEEXCL_V_ON
             SETTING(edge_operation)     = 0;        // CAM01_EDGEOP_2D
             SETTING(voltage_out)        = 96;
             SETTING(current_gain)       = 4;        // CAM01_GAIN_200
-            if (apply_dither = (!SETTING(ditheringHighLight)))
-                SETTING(ditheringHighLight) = true; // dither LOW
         } else if (exposure < TO_EXPOSURE_VALUE(573000)) {
             SETTING(edge_exclusive)     = true;     // CAM01F_EDGEEXCL_V_ON
             SETTING(edge_operation)     = 0;        // CAM01_EDGEOP_2D
             SETTING(voltage_out)        = -192;
             SETTING(current_gain)       = 8;        // CAM01_GAIN_260
-            if (apply_dither = (!SETTING(ditheringHighLight)))
-                SETTING(ditheringHighLight) = true; // dither LOW
         } else {
             SETTING(edge_exclusive)     = false;    // CAM01F_EDGEEXCL_V_OFF
             SETTING(edge_operation)     = 3;        // CAM01_EDGEOP_NONE
             SETTING(voltage_out)        = -416;
             SETTING(current_gain)       = 10;       // CAM01_GAIN_32
-            if (apply_dither = (!SETTING(ditheringHighLight)))
-                SETTING(ditheringHighLight) = true; // dither LOW
         }
     }
     CAMERA_SWITCH_RAM(CAMERA_BANK_REGISTERS);
     RENDER_CAM_REG_EDEXOPGAIN();
     RENDER_CAM_REG_EXPTIME();
     RENDER_CAM_REG_ZEROVOUT();
-    if (apply_dither) RENDER_CAM_REG_DITHERPATTERN();
+    if (SETTING(ditheringHighLight) != dither_low) {
+        SETTING(ditheringHighLight) = dither_low;
+        RENDER_CAM_REG_DITHERPATTERN();
+    }
 }
 
 void RENDER_EDGE_FROM_EXPOSURE(void) {
@@ -431,7 +419,7 @@ uint8_t grid_render(uint8_t hw) {
 }
 
 
-static uint8_t vbl_frames_counter = 0;
+static uint8_t vbl_frames_counter = 60;
 
 inline void camera_charge_timer(uint8_t value) {
     COUNTER_SET(camera_shutter_timer, value);
@@ -439,7 +427,7 @@ inline void camera_charge_timer(uint8_t value) {
 }
 
 void shutter_VBL_ISR(void) NONBANKED {
-    if (!vbl_frames_counter--) {
+    if (!--vbl_frames_counter) {
         vbl_frames_counter = 60;
         if (COUNTER(camera_shutter_timer)) {
             if (!--COUNTER(camera_shutter_timer)) camera_do_shutter = true;
@@ -447,6 +435,12 @@ void shutter_VBL_ISR(void) NONBANKED {
     }
     if (camera_PnR_delay) camera_PnR_delay--;
 }
+
+#if defined(COLOR_PHOTOS)
+static bool color_shooting(void) {
+    return _is_COLOR && color_enabled && !recording_video;
+}
+#endif
 
 void reset_AEB(void) {
     if (AEB_capture_in_progress) {
@@ -711,16 +705,19 @@ uint8_t onTranslateKeyCameraMenu(const struct menu_t * menu, const struct menu_i
     // swap J_UP/J_DOWN with J_LEFT/J_RIGHT buttons, because our menus are horizontal
     return joypad_swap_dpad(value);
 }
-bool isSaveCancelled(void) {
+bool camera_confirm_save(void) BANKED {
+    if (!OPTION(save_confirm) || (OPTION(trigger_mode) == trigger_mode_repeat) || (OPTION(trigger_mode) == trigger_mode_AEB)) return true;
     screen_clear_rect(0, 17, HELP_CONTEXT_WIDTH, 1, WHITE_ON_BLACK);
-    uint8_t menu_result = menu_execute(&SaveConfirmMenu, NULL, NULL);
-    return (menu_result != MENU_RESULT_YES);
+    return (menu_execute(&SaveConfirmMenu, NULL, NULL) == MENU_RESULT_YES);
 }
-uint8_t onIdleCameraMenu(const struct menu_t * menu, const struct menu_item_t * selection) {
+void camera_shutter_sound(void) BANKED {
     static const shutter_sound_t shutter_sounds[N_SHUTTER_SOUNDS] = {
         [shutter_sound_0] = {BANK(shutter01), shutter01, SFX_MUTE_MASK(shutter01)},
         [shutter_sound_1] = {BANK(shutter02), shutter02, SFX_MUTE_MASK(shutter02)}
     };
+    music_play_sfx(shutter_sounds[OPTION(shutter_sound)].bank, shutter_sounds[OPTION(shutter_sound)].sound, shutter_sounds[OPTION(shutter_sound)].mask, MUSIC_SFX_PRIORITY_NORMAL);
+}
+uint8_t onIdleCameraMenu(const struct menu_t * menu, const struct menu_item_t * selection) {
     static change_direction_e change_direction;
     static bool capture_triggered = false;       // state of static variable persists between calls
     static bool render_registers;
@@ -775,6 +772,9 @@ uint8_t onIdleCameraMenu(const struct menu_t * menu, const struct menu_item_t * 
                             if (AEB_capture_in_progress) break;
                             AEB_capture_in_progress = true;
                             uint8_t aeb_over_counter = MIN(OPTION(aeb_overexp_count), MAX_AEB_OVEREXPOSURE);
+#if defined(COLOR_PHOTOS)
+                            if (color_shooting()) aeb_over_counter = MIN(aeb_over_counter, COLOR_MAX_OVEREXPOSURE);
+#endif
                             uint8_t aeb_shift = (OPTION(aeb_overexp_step) & 0x01) + 3;
                             COUNTER_SET(camera_AEB_counter, (aeb_over_counter << 1) + 1);
                             // exposure mid point which is also the last_AEB_exposure
@@ -787,6 +787,15 @@ uint8_t onIdleCameraMenu(const struct menu_t * menu, const struct menu_item_t * 
                             for (uint8_t i = MIDDLE_AEB_IMAGE; i != (MIDDLE_AEB_IMAGE + aeb_over_counter); i++) {
                                 AEB_exposure_list[i + 1] = CONSTRAINT((int32_t)AEB_exposure_list[i] + (AEB_exposure_list[i] >> aeb_shift), (_is_CPU_FAST) ? (EXPOSURE_LOW_LIMIT << 1) : EXPOSURE_LOW_LIMIT, EXPOSURE_HIGH_LIMIT);
                             }
+#if defined(COLOR_PHOTOS)
+                            if (color_shooting()) {
+                                // all exposures are taken in one go
+                                AEB_capture_in_progress = false;
+                                COUNTER_RESET(camera_AEB_counter);
+                                color_bracket(AEB_exposure_list + (MIDDLE_AEB_IMAGE - aeb_over_counter), (aeb_over_counter << 1) + 1);
+                                camera_do_shutter = true;
+                            }
+#endif
                             break;
                         }
                     default:
@@ -944,18 +953,21 @@ uint8_t onIdleCameraMenu(const struct menu_t * menu, const struct menu_item_t * 
     // make the picture if not in progress yet
     if (camera_do_shutter) {
 #if defined(COLOR_PHOTOS)
-        if (_is_COLOR && color_enabled && !recording_video) {
-            reset_shutter();
-            color_capture();
+        if (color_shooting()) {
+            // the timer keeps running, so it may request the next photo of a series meanwhile
             camera_do_shutter = capture_triggered = false;
+            if (color_shoot()) {
+                refresh_usage_indicator();
+                if (color_output()) return ACTION_NONE;
+            }
+            reset_shutter();
+            camera_do_shutter = false;
             refresh_screen();
-            onHelpCameraMenu(menu, selection);
-            image_capture();
             return ACTION_NONE;
         }
 #endif
         if (!capture_triggered) {
-            music_play_sfx(shutter_sounds[OPTION(shutter_sound)].bank, shutter_sounds[OPTION(shutter_sound)].sound, shutter_sounds[OPTION(shutter_sound)].mask, MUSIC_SFX_PRIORITY_NORMAL);
+            camera_shutter_sound();
             if (!image_is_capturing()) image_capture();
             capture_triggered = true;
         }
@@ -987,7 +999,7 @@ uint8_t onIdleCameraMenu(const struct menu_t * menu, const struct menu_item_t * 
         if (capture_triggered) {
             capture_triggered = false;
             // check save confirmation
-            if (OPTION(save_confirm) && (OPTION(trigger_mode) != trigger_mode_repeat) && (OPTION(trigger_mode) != trigger_mode_AEB)) {
+            if (OPTION(save_confirm)) {
                 if ((OPTION(after_action) == after_action_save) ||
                     (OPTION(after_action) == after_action_print) ||
                     (OPTION(after_action) == after_action_printsave) ||
@@ -995,7 +1007,7 @@ uint8_t onIdleCameraMenu(const struct menu_t * menu, const struct menu_item_t * 
                     (OPTION(after_action) == after_action_transfersave) ||
                     (OPTION(after_action) == after_action_printpicnrec) ||
                     (OPTION(after_action) == after_action_savesd)) {
-                        if (isSaveCancelled()) return ACTION_NONE;
+                        if (!camera_confirm_save()) return ACTION_NONE;
                         onHelpCameraMenu(menu, selection);
                 }
             }
@@ -1129,8 +1141,8 @@ uint8_t onIdleCameraMenu(const struct menu_t * menu, const struct menu_item_t * 
     // render grid and all present scrollbars
     hide_sprites_range(scrollbar_render_all(grid_render(0)), MAX_HARDWARE_SPRITES);
 
-    // wait for VBlank if not capturing (avoid HALT CPU state)
-    if (!image_is_capturing() && !recording_video) sync_vblank();
+    // wait for VBlank if no image is expected (avoid HALT CPU state); one that is ready by now is shown at once
+    if (!(SHADOW.CAM_REG_CAPTURE & CAM00F_CAPTURING) && !recording_video) sync_vblank();
 
     return 0;
 }
@@ -1344,6 +1356,8 @@ uint8_t UPDATE_state_camera(void) BANKED {
             } while (menu_result == MENU_RESULT_NO);
             COUNTER_RESET(camera_shutter_timer);
             COUNTER_RESET(camera_repeat_counter);
+            // the timer keeps running behind the popup and may have expired there
+            camera_do_shutter = false;
             camera_scrollbars_reinit();
             refresh_screen();
             break;
