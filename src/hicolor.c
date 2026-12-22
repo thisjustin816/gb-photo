@@ -99,13 +99,68 @@ bool hicolor_begin(uint8_t key) BANKED {
     return false;
 }
 
+static const uint8_t *source_channels;
+static uint8_t source_rom_bank;
+
+// Copies one tile row of the three channels from the camera roll, or from the flash roll in source_rom_bank.
 static void load_row(uint8_t row) {
     if (loaded_row == row) return;
+    uint16_t offset = (uint16_t)row << 8;
     for (uint8_t channel = 0; channel != 3; channel++) {
-        color_buffer_read(COLOR_STAGE_BANK + channel, (uint16_t)row << 8, 256);
-        memcpy(source_tiles[channel], frame_buffer, 256);
+        uint8_t slot = source_channels[channel];
+        if (source_rom_bank) {
+            banked_memcpy(source_tiles[channel], flash_picture_address(slot) + offset, 256, flash_picture_bank(source_rom_bank, slot));
+        } else {
+            CAMERA_SWITCH_RAM((slot >> 1) + 1);
+            memcpy(source_tiles[channel], ((slot & 1) ? image_second : image_first) + offset, 256);
+        }
     }
     loaded_row = row;
+}
+
+static uint8_t pixels[8];
+
+// Combines a tile row of the three channels into eight colors: two bits each of red, green and blue.
+static void sample_tile(const uint8_t *red, uint8_t *dest) NAKED {
+    red; dest;
+    __asm
+        push bc
+        ld h, d
+        ld l, e
+        ld b, (hl)
+        inc hl
+        ld c, (hl)
+        inc h
+        ld e, (hl)
+        dec hl
+        ld d, (hl)
+        inc h
+        ld a, (hl+)
+        ld l, (hl)
+        ld h, a
+        .irp pixel,0,1,2,3,4,5,6,7
+            xor a
+            sla c
+            rla
+            sla b
+            rla
+            sla e
+            rla
+            sla d
+            rla
+            sla l
+            rla
+            sla h
+            rla
+            ld (_pixels + pixel), a
+        .endm
+        pop hl
+        .irp pixel,0,1,2,3,4,5,6,7
+            ld a, (_pixels + pixel)
+            ld (hl+), a
+        .endm
+        ret
+    __endasm;
 }
 
 static void sample_colors(int16_t y, uint8_t stripe, bool thumbnail, uint8_t *dest) {
@@ -113,43 +168,17 @@ static void sample_colors(int16_t y, uint8_t stripe, bool thumbnail, uint8_t *de
     if (y < 0 || y >= height) { memset(dest, 63, 32); return; }
     uint8_t sy = thumbnail ? (y << 2) : y;
     load_row(sy >> 3);
-    uint8_t row_offset = (sy & 7) << 1;
-    const uint8_t *red = source_tiles[0] + row_offset;
-    const uint8_t *green = source_tiles[1] + row_offset;
-    const uint8_t *blue = source_tiles[2] + row_offset;
-    if (!thumbnail) {
-        for (uint8_t tile = 0; tile != 4; tile++) {
-            uint8_t offset = ((stripe << 2) + tile) << 4;
-            uint8_t r0 = red[offset], r1 = red[offset + 1];
-            uint8_t g0 = green[offset], g1 = green[offset + 1];
-            uint8_t b0 = blue[offset], b1 = blue[offset + 1];
-            for (uint8_t bit = 0; bit != 8; bit++) {
-                uint8_t color = 0;
-                if (r0 & 0x80) color |= 16;
-                if (r1 & 0x80) color |= 32;
-                if (g0 & 0x80) color |= 4;
-                if (g1 & 0x80) color |= 8;
-                if (b0 & 0x80) color |= 1;
-                if (b1 & 0x80) color |= 2;
-                *dest++ = color;
-                r0 <<= 1; r1 <<= 1;
-                g0 <<= 1; g1 <<= 1;
-                b0 <<= 1; b1 <<= 1;
-            }
+    const uint8_t *red = source_tiles[0] + ((sy & 7) << 1);
+    if (thumbnail) {
+        uint8_t tile_colors[8];
+        for (uint8_t tile = 16; tile; tile--, red += 16) {
+            sample_tile(red, tile_colors);
+            *dest++ = tile_colors[0];
+            *dest++ = tile_colors[4];
         }
-        return;
-    }
-    for (uint8_t x = 0; x != 32; x++) {
-        uint8_t sx = thumbnail ? (x << 2) : ((stripe << 5) + x);
-        uint8_t offset = (sx >> 3) << 4;
-        uint8_t mask = 0x80 >> (sx & 7), color = 0;
-        if (red[offset] & mask) color |= 16;
-        if (red[offset + 1] & mask) color |= 32;
-        if (green[offset] & mask) color |= 4;
-        if (green[offset + 1] & mask) color |= 8;
-        if (blue[offset] & mask) color |= 1;
-        if (blue[offset + 1] & mask) color |= 2;
-        *dest++ = color;
+    } else {
+        red += stripe << 6;
+        for (uint8_t tile = 4; tile; tile--, red += 16, dest += 8) sample_tile(red, dest);
     }
 }
 
@@ -318,16 +347,8 @@ static void upload(uint8_t x, uint8_t y, uint8_t width, uint8_t height) {
 
 static bool convert(const uint8_t *channels, uint8_t rom_bank, uint8_t x, uint8_t y, bool thumbnail) {
     uint8_t width = thumbnail ? 4 : 16, height = thumbnail ? 4 : 14;
-    for (uint8_t channel = 0; channel != 3; channel++) {
-        uint8_t slot = channels[channel];
-        if (rom_bank) {
-            banked_memcpy(frame_buffer, flash_picture_address(slot), CAMERA_IMAGE_SIZE, flash_picture_bank(rom_bank, slot));
-        } else {
-            CAMERA_SWITCH_RAM((slot >> 1) + 1);
-            memcpy(frame_buffer, (slot & 1) ? image_second : image_first, CAMERA_IMAGE_SIZE);
-        }
-        color_buffer_write(COLOR_STAGE_BANK + channel, 0, CAMERA_IMAGE_SIZE);
-    }
+    source_channels = channels;
+    source_rom_bank = rom_bank;
     loaded_row = 255;
     uint8_t top = y << 3, bottom = (y + height) << 3;
     uint8_t last_progress = 255;
@@ -349,6 +370,7 @@ static bool convert(const uint8_t *channels, uint8_t rom_bank, uint8_t x, uint8_
             color_buffer_write(COLOR_PALETTES_BANK, (line << 4) + ((zone & 1) << 3), 8);
             if (line >= top) store_row(line, zone, 0);
             if (line + 1 < bottom) store_row(line + 1, zone, 1);
+            if (thumbnail) continue;
             uint16_t completed = (uint16_t)stripe * (height << 3) + line - first;
             uint8_t progress = completed * PRN_MAX_PROGRESS / total;
             if (progress != last_progress) {

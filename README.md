@@ -106,7 +106,7 @@ The **Transfer** protocol is very similar to standard printing. Only two packets
 
 The live preview remains the usual four shades in the selected palette. It always requests ordinary brightness, including while Color is on.
 
-A saved color photo opens at once in gray, from its green channel, and turns to color about three seconds later. Thumbnails do the same. The buttons keep working during the conversion: moving to another photo skips it, and opening a menu or moving the thumbnail cursor pauses it. The result stays cached while that photo or thumbnail page remains open. Menus and printing pause HiColor, and closing a menu restores the cached view.
+A saved color photo opens at once in gray, from its green channel, and turns to color about two seconds later. Thumbnails do the same. The buttons keep working during the conversion: moving to another photo skips it, and opening a menu or moving the thumbnail cursor pauses it. The result stays cached while that photo or thumbnail page remains open. Menus and printing pause HiColor, and closing a menu restores the cached view.
 
 An emulator implementing the [RGB camera handshake](#rgb-camera-handshake) supplies the three channels automatically. Otherwise Photo! DX discards the initial test exposure and asks for the **Red**, **Green** and **Blue filter** in turn, with a live view on screen. Put the requested filter over the lens, use **Up** and **Down** to brighten or darken it, then press **A**. **B** cancels the entire group.
 

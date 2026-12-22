@@ -92,18 +92,35 @@ lbl:
     __endasm;
 }
 
-inline const uint8_t * DMA_HBL_TRANSFER(uint8_t tiles, const uint8_t * sour, const uint8_t * dest) {
-    rHDMA1 = (uint8_t)((uint16_t)sour >> 8), rHDMA2 = (uint8_t)((uint16_t)sour);
-    rHDMA3 = (uint8_t)((uint16_t)dest >> 8), rHDMA4 = (uint8_t)((uint16_t)dest);
-    rHDMA5 = (tiles - 1) | HDMA5F_MODE_HBL;
-    return sour + ((uint16_t)tiles << 4);
-}
+// The CGB copies one tile per HBlank, and the image needs more lines than the screen has.
+// VBlank has no HBlanks, but whole rows can go there while the CPU stops for 8 us per tile.
+#define VBLANK_LINE 144
+#define VBLANK_LAST_DMA_LINE 151
 void screen_transfer_image(uint8_t x, uint8_t y, uint8_t w, uint8_t h, const uint8_t * picture) {
     const uint8_t *const *addr = (const uint8_t *const *)(screen_tile_addresses + y);
     uint16_t ofs = x << 4;
     do {
-        picture = DMA_HBL_TRANSFER(w, picture, *addr++ + ofs);
-        while (rHDMA5 != 0xff);
+        const uint8_t * dest = *addr++ + ofs;
+        uint8_t left = w;
+        do {
+            uint8_t tiles, line, mode = 0;
+            rHDMA1 = (uint8_t)((uint16_t)picture >> 8), rHDMA2 = (uint8_t)((uint16_t)picture);
+            rHDMA3 = (uint8_t)((uint16_t)dest >> 8), rHDMA4 = (uint8_t)((uint16_t)dest);
+            CRITICAL {
+                // an interrupt between this check and the start could move the copy out of VBlank
+                do line = LY_REG; while (line == (VBLANK_LINE - 1) || line > VBLANK_LAST_DMA_LINE);
+                tiles = left;
+                if (line < VBLANK_LINE) {
+                    mode = HDMA5F_MODE_HBL;
+                    line = (VBLANK_LINE - 1) - line;
+                    if (tiles > line) tiles = line;
+                }
+                rHDMA5 = (tiles - 1) | mode;
+            }
+            while (rHDMA5 != 0xff);
+            picture += (uint16_t)tiles << 4, dest += (uint16_t)tiles << 4;
+            left -= tiles;
+        } while (left);
     } while (--h);
 }
 void screen_load_image(uint8_t x, uint8_t y, uint8_t w, uint8_t h, const uint8_t * picture) {

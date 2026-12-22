@@ -191,10 +191,15 @@ static void color_thumbnails(bool cached_only) {
     uint8_t channels[COLOR_CHANNELS];
     bool complete = hicolor_begin(0x80 + thumbnails_page_no), any = false;
     uint8_t index = thumbnails_page_no * MAX_PREVIEW_THUMBNAILS;
+    uint8_t photos = MIN(gallery_count() - index, MAX_PREVIEW_THUMBNAILS), progress, last_progress = 255;
     for (uint8_t pos = 0; (index < gallery_count()) && (pos != MAX_PREVIEW_THUMBNAILS); index++, pos++) {
         if (!color_group_read(gallery_slot(index), channels)) continue;
         any = true;
         if (!complete && cached_only) break;
+        if (!complete && ((progress = pos * PRN_MAX_PROGRESS / photos) != last_progress)) {
+            gallery_show_progressbar(0, progress, PRN_MAX_PROGRESS);
+            last_progress = progress;
+        }
         uint8_t x = thumbnail_coords[pos].x, y = thumbnail_coords[pos].y;
         if (!hicolor_draw(channels, 0, pos, x, y, true)) {
             hicolor_end(false);

@@ -44,6 +44,11 @@ The C harness drives the production ROM with joypad input. SameBoy's camera call
 | `fresh`, `fresh-zero` | FF-filled and zero-filled SRAM initialize an empty roll without corruption; Color, double speed, DMA, fast printing, and IR shutter default to On; CPU speed is applied at boot; ordinary capture, continuing preview, gallery input, and save persistence after a power cycle |
 | `fresh-color` | A new installation takes an RGB photo with Color On by default; preview resumes and the photo survives a power cycle without repairs |
 | `fresh-sensor` | Nonblank live sensor pixels do not turn fresh SRAM into a repaired, full roll; ordinary capture and save persistence still work |
+| `repair` | Repairing a damaged photo record keeps the sensor calibration; a calibration whose two copies differ is reset |
+| `auto-dither` | The dither pattern for bright scenes is used only at the shortest exposures, and the other one returns with the exposure |
+| `timer`, `timer-popup` | A ten-second timer lasts 600 frames; opening the popup menu cancels it, even if it runs out there |
+| `vblank-wait` | Every wait for VBlank in the camera menu ends inside VBlank |
+| `speed-action` | Turning on double speed returns every Pic'n'rec action to saving |
 | `normal` | Preview and shutter request channel 0; one ordinary photo, valid stock checksums, continuing preview, gallery input, and save persistence after a power cycle |
 | `color` | Three correctly saved bitplanes, frozen sensor/dither registers, reply clearing, markers, deleted-marker ID collision avoidance, calibration preservation, grouped gallery, exact 128×112 color-bar screenshot, menu cache, real printer packets from green, color thumbnails, selection, default-No/canceled deletion, group deletion, ordinary overwrite clearing |
 | `filter-exposure` | Up and Down at each filter prompt change only that filter's sensor exposure, checked against fixed ratios; the prompt shows the change; each photo records its own exposure; live view returns to the scene exposure; the changes survive a power cycle and apply to the next photo |
@@ -66,7 +71,7 @@ The C harness drives the production ROM with joypad input. SameBoy's camera call
 | `shuffled` | RGB members remain grouped after exchanging complete physical records |
 | `incomplete`, `duplicate` | Invalid groups appear as three independent grayscale images |
 | `neutral` | All four equal-channel levels reproduce the selected grayscale palette exactly |
-| `stress` | Deterministic noisy 64-color fixture exercises uncached quantization, color diversity, approximation error and a five-second conversion ceiling |
+| `stress` | Deterministic noisy 64-color fixture exercises uncached quantization, color diversity, approximation error and a conversion ceiling of three and a half seconds |
 | `compat` | Unmodified v1.12 lists three grayscale photos; all 128 KiB of SRAM stays byte-identical while viewing them |
 
 The matrix also runs `color`, `fresh`, `ui`, and `transitions` with SameBoy's `GB_MODEL_AGB_A`. The shared open-source CGB bootstrap is given Advance's B=1 register convention at ROM entry, and the harness asserts Photo! DX detects Advance. This tests the Advance compatibility model, not a physical GBA or its original boot ROM. Photo! DX releases one versioned `.gbc` ROM for GBC/GBA; no GB ROM or starter save is packaged.
@@ -89,13 +94,13 @@ build/tests/color_camera ROM SYMBOLS SAVE BOOT_ROM SCENARIO [cgb|agb]
 
 The October 16, 2026 checks used `gbdk-next` lcc dated July 16, 2026 and SDCC 4.5.1 #15267. The GBC ROM remains 128 KiB, preserving the existing flash-roll layout. The handshake detector rejected the unmodified CGB baseline as expected. The fresh-SRAM regression failed against the first Photo! DX build, whose repair path undeleted all 30 slots. The corrected build passes FF-filled and zero-filled SRAM initialization, ordinary and default-On RGB capture, preview responsiveness, and save persistence after a power cycle. These tests use disposable SRAM; the upstream `assets/photo.sav` contains a full roll and is not a starter save.
 
-The scenario matrix, apart from `compat`, also passes when the ROM is built with GBDK 4.5.0 and SameBoy 1.0.5 (`ea667ad`). `flash-load`, `flash-view`, `flash-restore`, `flash-full`, `last-slots` and `filter-exposure` each fail on v1.13-dx.3. `browse` and every `repeat` and `bracket` scenario fail on v1.13-dx.4.
+The scenario matrix, apart from `compat`, also passes when the ROM is built with GBDK 4.5.0 and SameBoy 1.0.5 (`ea667ad`). `flash-load`, `flash-view`, `flash-restore`, `flash-full`, `last-slots` and `filter-exposure` each fail on v1.13-dx.3. `browse` and every `repeat` and `bracket` scenario fail on v1.13-dx.4. `repair`, `auto-dither`, `timer`, `timer-popup`, `vblank-wait` and `speed-action` fail on v1.13-dx.5.
 
 The harness rejects a ROM larger or smaller than 128 KiB before boot. The two handshake routines reside in ROM bank 0 to leave enough space in the switchable banks. The GBC/GBA-only build omits Super Game Boy border assets. The release workflow prints the ROM's MD5 and checks that its tag matches the in-ROM version. The ZIP contains `Photo! DX [v1.13-dx.2].gbc` for version 1.13-dx.2; the direct download contains identical bytes under GitHub's normalized filename.
 
-With nothing pressed, a photo in the gallery appears about 12 frames after the button and its color version follows about 190 frames later.
+With nothing pressed, a photo in the gallery appears about 12 frames after the button and its color version follows about 100 frames later.
 
-Full-size conversion, including entry/fade, took 225 frames (about 3.8 seconds) for color bars and 275 frames (about 4.6 seconds) for the noisy fixture. The noisy view retained 62 colors with mean squared level error 2.53 per pixel, summed across the three 0-3 components. These measurements apply to the two fixtures. Cached menu redisplay avoids this conversion.
+Full-size conversion, including entry/fade, took 133 frames (about 2.2 seconds) for color bars and 197 frames (about 3.3 seconds) for the noisy fixture. The noisy view retained 62 colors with mean squared level error 2.53 per pixel, summed across the three 0-3 components. These measurements apply to the two fixtures. Cached menu redisplay avoids this conversion.
 
 Review `color.png`, `stress.png`, `neutral.png`, `thumbnails.png`, `selected-thumbnail.png`, `gallery-menu.png`, `delete-group.png`, `delete-selected.png`, `browse-gray.png`, `browse-thumbnails.png`, `repeat.png`, `color-printing.png`, `filter-0.png` (a refused bracket), `filter-1.png` through `filter-3.png`, and `legacy-1.png` through `legacy-3.png`. Logs are named by scenario.
 

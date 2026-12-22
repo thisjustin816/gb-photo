@@ -6,18 +6,21 @@
 #include "color_photo.h"
 
 static uint8_t copy_bank, copy_write;
-static uint16_t copy_address, copy_buffer_address, copy_size;
+static uint16_t copy_address, copy_buffer_address;
+static uint8_t copy_size;
 
+// Offsets and sizes are multiples of 8, so the low byte of an address overflows only between groups of 8 bytes.
 static void copy_buffer(void) NONBANKED NAKED {
     __asm
         ld hl, #_copy_address
         ld a, (hl+)
         ld e, a
         ld d, (hl)
-        ld hl, #_copy_size
-        ld a, (hl+)
+        ld a, (_copy_size)
+        rrca
+        rrca
+        rrca
         ld c, a
-        ld b, (hl)
         ld hl, #_copy_buffer_address
         ld a, (hl+)
         ld h, (hl)
@@ -31,21 +34,27 @@ static void copy_buffer(void) NONBANKED NAKED {
         cp #2
         jr z, 4$
 1$:
+        .rept 7
+            ld a, (hl+)
+            ld (de), a
+            inc e
+        .endm
         ld a, (hl+)
         ld (de), a
         inc de
-        dec bc
-        ld a, b
-        or c
+        dec c
         jr nz, 1$
         jr 3$
 2$:
+        .rept 7
+            ld a, (de)
+            ld (hl+), a
+            inc e
+        .endm
         ld a, (de)
         ld (hl+), a
         inc de
-        dec bc
-        ld a, b
-        or c
+        dec c
         jr nz, 2$
         jr 3$
 4$:
