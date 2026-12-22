@@ -165,32 +165,54 @@ inline uint8_t coords_to_picture_no(uint8_t x, uint8_t y) {
     } else return 0;
 }
 
+static void show_thumbnails_help(void) {
+#if defined(NINTENDO)
+    menu_text_out(0, 17, HELP_CONTEXT_WIDTH, WHITE_ON_BLACK, ITEM_DEFAULT, " " ICON_A " select " ICON_START "/" ICON_SELECT " for menus");
+#elif defined(SEGA)
+    menu_text_out(0, 17, HELP_CONTEXT_WIDTH, WHITE_ON_BLACK, ITEM_DEFAULT, " " ICON_A " select " ICON_START " for menu");
+#endif
+}
+
+static void thumbnail_draw(uint8_t index, uint8_t pos) {
+    uint8_t x = thumbnail_coords[pos].x, y = thumbnail_coords[pos].y;
+    uint8_t slot = gallery_slot(index);
+#if defined(COLOR_PHOTOS)
+    uint8_t channels[COLOR_CHANNELS];
+    if (color_group_read(slot, channels)) slot = channels[1];
+#endif
+    CAMERA_SWITCH_RAM((slot >> 1) + 1);
+    screen_load_thumbnail(x, y, ((slot & 1) ? image_second_thumbnail : image_first_thumbnail), 0xFF);
+    if (selected_images[index]) menu_text_out(x + 3, y + 3, 0, WHITE_ON_BLACK, ITEM_DEFAULT, ICON_CBX_CHECKED);
+    screen_restore_rect(x, y, CAMERA_THUMB_TILE_WIDTH, CAMERA_THUMB_TILE_HEIGHT);
+}
+
+#if defined(COLOR_PHOTOS)
+static void color_thumbnails(bool cached_only) {
+    uint8_t channels[COLOR_CHANNELS];
+    bool complete = hicolor_begin(0x80 + thumbnails_page_no), any = false;
+    uint8_t index = thumbnails_page_no * MAX_PREVIEW_THUMBNAILS;
+    for (uint8_t pos = 0; (index < gallery_count()) && (pos != MAX_PREVIEW_THUMBNAILS); index++, pos++) {
+        if (!color_group_read(gallery_slot(index), channels)) continue;
+        any = true;
+        if (!complete && cached_only) break;
+        uint8_t x = thumbnail_coords[pos].x, y = thumbnail_coords[pos].y;
+        if (!hicolor_draw(channels, 0, pos, x, y, true)) {
+            hicolor_end(false);
+            return;
+        }
+        if (selected_images[index]) hicolor_ui_cell(x + 3, y + 3);
+    }
+    if (any && !cached_only) show_thumbnails_help();
+    hicolor_end(complete || !any || !cached_only);
+}
+#endif
+
 void tumbnail_refresh(uint8_t index) {
     color_ui_begin();
     hicolor_stop();
+    thumbnail_draw(index, index - (thumbnails_page_no * MAX_PREVIEW_THUMBNAILS));
 #if defined(COLOR_PHOTOS)
-    hicolor_begin(0x80 + thumbnails_page_no);
-#endif
-    uint8_t pos = index - (thumbnails_page_no * MAX_PREVIEW_THUMBNAILS);
-    if (index < gallery_count()) {
-        uint8_t slot = gallery_slot(index);
-        CAMERA_SWITCH_RAM((slot >> 1) + 1);
-        screen_load_thumbnail(thumbnail_coords[pos].x, thumbnail_coords[pos].y, ((slot & 1) ? image_second_thumbnail : image_first_thumbnail), 0xFF);
-#if defined(COLOR_PHOTOS)
-        hicolor_draw(slot, thumbnail_coords[pos].x, thumbnail_coords[pos].y, true);
-#endif
-        if (selected_images[index]) {
-            menu_text_out(thumbnail_coords[pos].x + 3, thumbnail_coords[pos].y + 3, 0, WHITE_ON_BLACK, ITEM_DEFAULT, ICON_CBX_CHECKED);
-#if defined(COLOR_PHOTOS)
-            hicolor_ui_cell(thumbnail_coords[pos].x + 3, thumbnail_coords[pos].y + 3);
-#endif
-        }
-        screen_restore_rect(thumbnail_coords[pos].x, thumbnail_coords[pos].y, CAMERA_THUMB_TILE_WIDTH, CAMERA_THUMB_TILE_HEIGHT);
-    } else {
-        screen_clear_rect(thumbnail_coords[pos].x, thumbnail_coords[pos].y, CAMERA_THUMB_TILE_WIDTH, CAMERA_THUMB_TILE_HEIGHT, WHITE_ON_BLACK);
-    }
-#if defined(COLOR_PHOTOS)
-    hicolor_start();
+    color_thumbnails(true);
 #endif
     color_ui_end();
 }
@@ -198,28 +220,11 @@ void tumbnail_refresh(uint8_t index) {
 void thumbnails_diaplay(uint8_t start) {
     color_ui_begin();
     hicolor_stop();
-#if defined(COLOR_PHOTOS)
-    hicolor_begin(0x80 + thumbnails_page_no);
-#endif
     sync_vblank();
     screen_clear_rect(THUMBNAIL_DISPLAY_X, THUMBNAIL_DISPLAY_Y, THUMBNAIL_DISPLAY_WIDTH, THUMBNAIL_DISPLAY_HEIGHT, WHITE_ON_BLACK);
-    for (uint8_t i = start, j = 0; (i < gallery_count()) && (j != MAX_PREVIEW_THUMBNAILS); i++, j++) {
-        uint8_t slot = gallery_slot(i);
-        CAMERA_SWITCH_RAM((slot >> 1) + 1);
-        screen_load_thumbnail(thumbnail_coords[j].x, thumbnail_coords[j].y, ((slot & 1) ? image_second_thumbnail : image_first_thumbnail), 0xFF);
+    for (uint8_t i = start, j = 0; (i < gallery_count()) && (j != MAX_PREVIEW_THUMBNAILS); i++, j++) thumbnail_draw(i, j);
 #if defined(COLOR_PHOTOS)
-        hicolor_draw(slot, thumbnail_coords[j].x, thumbnail_coords[j].y, true);
-#endif
-        if (selected_images[i]) {
-            menu_text_out(thumbnail_coords[j].x + 3, thumbnail_coords[j].y + 3, 0, WHITE_ON_BLACK, ITEM_DEFAULT, ICON_CBX_CHECKED);
-#if defined(COLOR_PHOTOS)
-            hicolor_ui_cell(thumbnail_coords[j].x + 3, thumbnail_coords[j].y + 3);
-#endif
-        }
-        screen_restore_rect(thumbnail_coords[j].x, thumbnail_coords[j].y, CAMERA_THUMB_TILE_WIDTH, CAMERA_THUMB_TILE_HEIGHT);
-    }
-#if defined(COLOR_PHOTOS)
-    hicolor_start();
+    color_thumbnails(true);
 #endif
     color_ui_end();
 }
@@ -233,11 +238,7 @@ static void refresh_screen(void) {
     thumbnails_diaplay(thumbnails_page_no * MAX_PREVIEW_THUMBNAILS);
 
     sprintf(text_buffer, "%hd/%hd", (uint8_t)((OPTION(gallery_picture_idx) < gallery_count()) ? (OPTION(gallery_picture_idx) + 1) : 0), (uint8_t)gallery_count());
-#if defined(NINTENDO)
-    menu_text_out(0, 17, HELP_CONTEXT_WIDTH, WHITE_ON_BLACK, ITEM_DEFAULT, " " ICON_A " select " ICON_START "/" ICON_SELECT " for menus");
-#elif defined(SEGA)
-    menu_text_out(0, 17, HELP_CONTEXT_WIDTH, WHITE_ON_BLACK, ITEM_DEFAULT, " " ICON_A " select " ICON_START " for menu");
-#endif
+    show_thumbnails_help();
     menu_text_out(HELP_CONTEXT_WIDTH, 17, IMAGE_SLOTS_USED_WIDTH, WHITE_ON_BLACK, ITEM_DEFAULT, text_buffer);
     color_ui_end();
 }
@@ -247,9 +248,6 @@ uint8_t INIT_state_thumbnails(void) BANKED {
 }
 
 uint8_t ENTER_state_thumbnails(void) BANKED {
-#if defined(COLOR_PHOTOS)
-    hicolor_deferred = true;
-#endif
     thumbnails_num_pages = gallery_count() >> 4;
     if (gallery_count() & 0x0f) thumbnails_num_pages++;
 
@@ -263,10 +261,6 @@ uint8_t ENTER_state_thumbnails(void) BANKED {
 
     refresh_screen();
     fade_in_modal();
-#if defined(COLOR_PHOTOS)
-    hicolor_deferred = false;
-    hicolor_start();
-#endif
     JOYPAD_RESET();
     return 0;
 }
@@ -372,6 +366,9 @@ uint8_t UPDATE_state_thumbnails(void) BANKED {
         hide_sprites_range(0, MAX_HARDWARE_SPRITES);
         if (!menu_main_execute()) refresh_screen();
     }
+#endif
+#if defined(COLOR_PHOTOS)
+    else if (hicolor_waiting) color_thumbnails(false);
 #endif
     hide_sprites_range(move_metasprite(hand_cursor[cursor_anim], HAND_CURSOR_BASE_TILE, 0, ((cx << 2) + 2) << 3, ((cy << 2) + 1) << 3), MAX_HARDWARE_SPRITES);
     if ((sys_time & 0x07) == 0) cursor_anim = ++cursor_anim & 0x03;

@@ -269,6 +269,7 @@ uint8_t onTranslateSubResultFlasherMenu(const struct menu_t * menu, const struct
 uint8_t onFlasherMenuItemProps(const struct menu_t * menu, const struct menu_item_t * self);
 uint8_t onShowFlashGalleryMenu(const menu_t * self, uint8_t * param);
 uint8_t onShowImagePreviewMenu(const menu_t * self, uint8_t * param);
+uint8_t onIdleImagePreviewMenu(const struct menu_t * menu, const struct menu_item_t * selection);
 const menu_item_t FlasherMenuItems[] = {
     {
         .sub = &YesNoMenu, .sub_params = "Save the camera roll?",
@@ -390,6 +391,9 @@ const menu_t ImagePreviewMenu = {
     .cancel_mask = J_B, .cancel_result = ACTION_NONE,
     .items = ImagePreviewItems, .last_item = LAST_ITEM(ImagePreviewItems),
     .onShow = onShowImagePreviewMenu, .onHelpContext = onHelpFlasherMenu,
+#if defined(COLOR_PHOTOS)
+    .onIdle = onIdleImagePreviewMenu,
+#endif
     .onTranslateKey = NULL, .onTranslateSubResult = NULL
 };
 
@@ -436,17 +440,11 @@ uint8_t onShowFlashGalleryMenu(const menu_t * self, uint8_t * param) {
 }
 uint8_t onShowImagePreviewMenu(const menu_t * self, uint8_t * param) {
     param;
-    uint8_t image_index = VECTOR_GET(flash_image_slots, current_slot_image);
+    uint8_t image_index = flash_shades_slot(current_slot_image);
     uint8_t slot_bank = slot_to_sector(current_slot, 0);
 #if defined(COLOR_PHOTOS)
-    const uint8_t *channels = flash_channels[current_slot_image];
-    if (channels[0] != CAMERA_IMAGE_DELETED) {
-        hicolor_invalidate();
-        hicolor_begin(0);
-        hicolor_draw_group(channels, slot_bank, self->x, self->y, false);
-        hicolor_start();
-        return MENU_PROP_NO_FRAME;
-    }
+    hicolor_invalidate();
+    hicolor_waiting = flash_channels[current_slot_image][0] != CAMERA_IMAGE_DELETED;
 #endif
     screen_load_image_banked(self->x, self->y, CAMERA_IMAGE_TILE_WIDTH, CAMERA_IMAGE_TILE_HEIGHT,
                              (uint8_t *)picture_addr[image_index & 0x03],
@@ -454,6 +452,17 @@ uint8_t onShowImagePreviewMenu(const menu_t * self, uint8_t * param) {
     screen_restore_rect(self->x, self->y, CAMERA_IMAGE_TILE_WIDTH, CAMERA_IMAGE_TILE_HEIGHT);
     return MENU_PROP_NO_FRAME;
 }
+#if defined(COLOR_PHOTOS)
+uint8_t onIdleImagePreviewMenu(const struct menu_t * menu, const struct menu_item_t * selection) {
+    if (hicolor_waiting) {
+        hicolor_begin(0);
+        bool complete = hicolor_draw(flash_channels[current_slot_image], slot_to_sector(current_slot, 0), 0, menu->x, menu->y, false);
+        if (complete) onHelpFlasherMenu(menu, selection);
+        hicolor_end(complete);
+    } else sync_vblank();
+    return MENU_RESULT_NONE;
+}
+#endif
 
 
 void flasher_read_slots(void) {

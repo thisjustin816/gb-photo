@@ -896,13 +896,144 @@ static void filter_exposure_test(GB_gameboy_t *gb)
     fprintf(stderr, "PASS: each filter keeps its own exposure, also after a power cycle\n");
 }
 
+/* Ten color photos of four bars each, rotating red, green and blue from one photo to the next. */
+static bool browse_lit(unsigned photo, unsigned channel, unsigned bar)
+{
+    static const uint8_t bars[4] = {1, 3, 6, 7};
+    return bars[bar] & (4 >> ((photo + channel) % 3));
+}
+
+static void browse_roll(void)
+{
+    uint8_t orders[30];
+    for (unsigned slot = 0; slot < 30; slot++) {
+        unsigned photo = slot / 3, channel = slot % 3;
+        orders[slot] = slot;
+        for (unsigned y = 0; y < 112; y++) for (unsigned x = 0; x < 16; x++)
+            memset(photo_record(sram, slot) + (y / 8 * 16 + x) * 16 + (y & 7) * 2, browse_lit(photo, channel, x / 4) ? 0 : 0xFF, 2);
+        mark_photo(sram, slot, channel + 1, photo + 1);
+    }
+    write_roll(sram, orders);
+}
+
+static uint32_t browse_color(unsigned photo, unsigned bar)
+{
+    uint32_t color = 0;
+    for (unsigned channel = 0; channel < 3; channel++) color = color << 8 | (browse_lit(photo, channel, bar) ? 0xFF : 0);
+    return color;
+}
+
+/* Gray shows the green channel, which the default palette draws in black and white. */
+static bool browse_shown(unsigned photo, bool gray)
+{
+    for (unsigned y = 16; y < 128; y++) for (unsigned x = 16; x < 144; x++) {
+        uint32_t color = browse_color(photo, (x - 16) / 32);
+        if (gray) color = color & 0xFF00 ? 0xFFFFFF : 0;
+        if (pixels[y * 160 + x] != color) return false;
+    }
+    return true;
+}
+
+static void tap(GB_gameboy_t *gb, GB_key_t key)
+{
+    GB_set_key_state(gb, key, true);
+    frames(gb, 3);
+    GB_set_key_state(gb, key, false);
+}
+
+static unsigned wait_shown(GB_gameboy_t *gb, unsigned photo, bool gray, unsigned limit)
+{
+    unsigned waited = 0;
+    while (!browse_shown(photo, gray) && waited < limit) { frames(gb, 1); waited++; }
+    return waited;
+}
+
+static void browse_test(GB_gameboy_t *gb)
+{
+    hicolor_address = symbol("_hicolor_active");
+    bool *active = (bool *)&wram[hicolor_address - 0xC000];
+    press(gb, GB_KEY_START);
+    press(gb, GB_KEY_RIGHT);
+    tap(gb, GB_KEY_A);
+    unsigned waited = wait_shown(gb, 0, true, 200);
+    CHECK(waited < 100, "the gallery opens with a gray version of the color photo");
+    for (unsigned photo = 1; photo < 5; photo++) {
+        frames(gb, 14);
+        tap(gb, GB_KEY_RIGHT);
+        waited = wait_shown(gb, photo, true, 200);
+        fprintf(stderr, "photo %u shown after %u frames\n", photo + 1, waited + 3);
+        CHECK(waited < 40, "the next photo appears without waiting for the conversion");
+        CHECK(!*active, "a photo skipped early is not converted");
+    }
+    screenshot("build/tests/browse-gray.png");
+    /* Every frame until the color version is complete shows one or the other. */
+    unsigned mixed = 0, conversion = 0;
+    while (!browse_shown(4, false) && conversion < 400) {
+        mixed += !browse_shown(4, true);
+        frames(gb, 1);
+        conversion++;
+    }
+    fprintf(stderr, "color followed after %u frames with %u mixed frames\n", conversion, mixed);
+    CHECK(conversion < 300, "the photo turns to color by itself");
+    CHECK(mixed <= 2, "color replaces gray without passing through a broken picture");
+    frames(gb, 30);
+    CHECK(browse_shown(4, false) && *active, "the color version stays");
+    press(gb, GB_KEY_SELECT);
+    CHECK(!*active, "HiColor stops for the menu");
+    for (unsigned y = 60; y < 120; y++) for (unsigned x = 100; x < 144; x++)
+        CHECK(pixels[y * 160 + x] == (browse_color(4, (x - 16) / 32) & 0xFF00 ? 0xFFFFFF : 0), "the gray version shows beside the menu");
+    press(gb, GB_KEY_B);
+    CHECK(browse_shown(4, false), "closing the menu restores the converted photo");
+    frames(gb, 20);
+    tap(gb, GB_KEY_LEFT);
+    CHECK(wait_shown(gb, 3, true, 200) < 40, "the previous photo appears at once too");
+    frames(gb, 40);
+    press(gb, GB_KEY_SELECT);
+    CHECK(!*active, "the menu opens during a conversion");
+    screenshot("build/tests/browse-menu.png");
+    press(gb, GB_KEY_B);
+    frames(gb, 300);
+    CHECK(browse_shown(3, false), "the conversion resumes after the menu closes");
+
+    tap(gb, GB_KEY_A);
+    frames(gb, 150);
+    CHECK(GB_read_memory(gb, symbol("_CURRENT_PROGRAM_STATE")) == 2 && !*active, "thumbnails open before they are converted");
+    screenshot("build/tests/browse-thumbnails-gray.png");
+    for (unsigned move = 0; move < 3; move++) {
+        uint8_t x = GB_read_memory(gb, 0xFE01);
+        tap(gb, move == 1 ? GB_KEY_RIGHT : GB_KEY_LEFT);
+        for (waited = 3; waited < 60 && GB_read_memory(gb, 0xFE01) == x; waited++) frames(gb, 1);
+        fprintf(stderr, "cursor moved after %u frames\n", waited);
+        CHECK(waited < 15, "the cursor moves during thumbnail conversion");
+        CHECK(!*active, "conversion continues after the cursor moves");
+        frames(gb, 20);
+    }
+    for (waited = 0; waited < 600 && !*active; waited++) frames(gb, 1);
+    fprintf(stderr, "ten color thumbnails finished after %u more frames\n", waited);
+    CHECK(waited < 500, "moving the cursor keeps the thumbnails already converted");
+    frames(gb, 5);
+    screenshot("build/tests/browse-thumbnails.png");
+    for (unsigned photo = 0; photo < 10; photo++) for (unsigned x = 0; x < 32; x++) {
+        if (photo == 2) continue; /* under the cursor */
+        CHECK(pixels[(8 + photo / 4 * 32 + 6) * 160 + 16 + photo % 4 * 32 + x] == browse_color(photo, x / 8), "each thumbnail has its own colors");
+    }
+    tap(gb, GB_KEY_A);
+    frames(gb, 60);
+    CHECK(*active, "selecting a converted thumbnail keeps the color page");
+    screenshot("build/tests/browse-selected.png");
+    press(gb, GB_KEY_B);
+    frames(gb, 120);
+    CHECK(GB_read_memory(gb, symbol("_CURRENT_PROGRAM_STATE")) == 1, "back to the gallery");
+    fprintf(stderr, "PASS: photos and thumbnails respond while color conversion runs\n");
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc >= 5 && argc <= 7, "usage: color_camera ROM SYMBOLS SAVE BOOT_ROM [SCENARIO] [cgb|agb|dmg]; see tests/sameboy/README.md");
     if (argc >= 6) scenario = argv[5];
     bool flash_scenario = !strncmp(scenario, "flash-", 6);
     CHECK(!strcmp(scenario, "flash-load") || !strcmp(scenario, "flash-view") || !strcmp(scenario, "flash-restore") || !strcmp(scenario, "flash-full") ||
-          !strcmp(scenario, "last-slots") || !strcmp(scenario, "filter-exposure") || !strcmp(scenario, "normal") || !strcmp(scenario, "color") || !strcmp(scenario, "filters") ||
+          !strcmp(scenario, "browse") || !strcmp(scenario, "last-slots") || !strcmp(scenario, "filter-exposure") || !strcmp(scenario, "normal") || !strcmp(scenario, "color") || !strcmp(scenario, "filters") ||
           !strcmp(scenario, "cancel") || !strcmp(scenario, "no-space") || !strcmp(scenario, "bad-version") ||
           !strcmp(scenario, "compat") || !strcmp(scenario, "gray") || !strcmp(scenario, "fresh") ||
           !strcmp(scenario, "fresh-zero") || !strcmp(scenario, "fresh-color") || !strcmp(scenario, "fresh-sensor") || !strcmp(scenario, "stress") ||
@@ -938,6 +1069,7 @@ int main(int argc, char **argv)
     uint8_t original_sram[0x20000];
     if (!strcmp(scenario, "compat")) memcpy(original_sram, sram, sizeof(original_sram));
     else if (!strncmp(scenario, "fresh", 5)) memset(sram, !strcmp(scenario, "fresh-zero") ? 0 : 0xFF, 0x20000);
+    else if (!strcmp(scenario, "browse")) browse_roll();
     else empty_roll();
     if (flash_scenario) {
         uint8_t *cartridge = flash_rom(argv[1]);
@@ -977,6 +1109,12 @@ int main(int argc, char **argv)
     if (model != GB_MODEL_DMG_B && strcmp(scenario, "compat") && strcmp(scenario, "fresh-color") && strcmp(scenario, "ui")) GB_write_memory(gb, symbol("_color_enabled"), 0);
     if (model == GB_MODEL_AGB_A) CHECK(GB_read_memory(gb, symbol("__is_ADVANCE")), "ROM detects Advance entry registers on AGB model");
     if (GB_read_memory(gb, symbol("_OLD_PROGRAM_STATE")) >= 5) press(gb, GB_KEY_START);
+    if (!strcmp(scenario, "browse")) {
+        press(gb, GB_KEY_B);
+        browse_test(gb);
+        GB_free(gb); GB_dealloc(gb);
+        return 0;
+    }
     if (flash_scenario) {
         flash_test(gb);
         GB_free(gb); GB_dealloc(gb);
@@ -1125,9 +1263,9 @@ int main(int argc, char **argv)
         CHECK(GB_read_memory(gb, symbol("_color_gallery_count")) == 1, "gallery groups RGB slots into one photo");
         if (!wram[hicolor_address - 0xC000]) {
             screenshot("build/tests/before-hicolor.png");
-            fprintf(stderr, "Conversion pending at frame %u: PC=%04x ROM=%u KEY1=%02x deferred=%u first-active=%u\n",
+            fprintf(stderr, "Conversion pending at frame %u: PC=%04x ROM=%u KEY1=%02x waiting=%u first-active=%u\n",
                     frame_number - conversion_frame, GB_get_registers(gb)->pc, GB_read_memory(gb, 0xFF90),
-                    GB_read_memory(gb, 0xFF4D), wram[symbol("_hicolor_deferred") - 0xC000], first_active_frame);
+                    GB_read_memory(gb, 0xFF4D), GB_read_memory(gb, symbol("_hicolor_waiting")), first_active_frame);
         }
         CHECK(wram[hicolor_address - 0xC000], "HiColor view active");
         CHECK(palette_writes > 1000, "actual palette streaming observed");

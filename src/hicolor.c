@@ -11,6 +11,7 @@
 #include "color_photo.h"
 #include "hicolor.h"
 #include "gbprinter.h"
+#include "joy.h"
 #include "musicmanager.h"
 #include "palette.h"
 #include "screen.h"
@@ -21,10 +22,14 @@
 #include "hicolor_distance.h"
 
 bool hicolor_active = false;
-bool hicolor_deferred = false;
 bool hicolor_pending = false;
+bool hicolor_waiting = false;
 
-static bool cache_valid, cache_reuse, has_color, restore_slow;
+// Color tiles go to the second VRAM bank, so the gray version stays intact beneath them.
+#define ATTRIBUTE_TILE_BANK 0x08
+
+static bool cache_valid, cache_complete, has_color, restore_slow;
+static uint16_t converted;
 static uint8_t cache_key, cache_palette, loaded_row;
 static uint8_t attributes[16 * 16];
 static uint8_t source_tiles[3][256], colors[2][32];
@@ -62,23 +67,25 @@ void hicolor_stop(void) BANKED {
 }
 
 void hicolor_invalidate(void) BANKED {
-    cache_valid = false;
+    cache_valid = cache_complete = hicolor_waiting = false;
 }
 
-void hicolor_begin(uint8_t key) BANKED {
-    if (!_is_COLOR) return;
+bool hicolor_begin(uint8_t key) BANKED {
+    if (!_is_COLOR) return false;
     hicolor_stop();
     restore_slow = !_is_CPU_FAST;
     if (restore_slow) {
         CPU_FAST();
         music_setup_timer_ex(true);
     }
-    cache_reuse = cache_valid && key == cache_key && cache_palette == OPTION(cgb_palette_idx);
-    if (cache_reuse) return;
+    memset(attributes, 0, sizeof(attributes));
+    has_color = false;
+    if (cache_valid && key == cache_key && cache_palette == OPTION(cgb_palette_idx)) return cache_complete;
     cache_key = key;
     cache_palette = OPTION(cgb_palette_idx);
-    cache_valid = has_color = false;
-    memset(attributes, 0, sizeof(attributes));
+    cache_valid = true;
+    cache_complete = false;
+    converted = 0;
     memset(frame_buffer, 0, CAMERA_IMAGE_SIZE);
     color_buffer_write(COLOR_PALETTES_BANK, 0, 144 * 16);
     color_buffer_write(COLOR_TILES_BANK, 0, CAMERA_IMAGE_SIZE);
@@ -89,6 +96,7 @@ void hicolor_begin(uint8_t key) BANKED {
                             (palette[(color >> 2) & 3] & 0x03E0) |
                             (palette[color & 3] & 0x7C00);
     }
+    return false;
 }
 
 static void load_row(uint8_t row) {
@@ -300,93 +308,102 @@ static void store_row(uint8_t y, uint8_t zone, uint8_t row) {
 }
 
 static void upload(uint8_t x, uint8_t y, uint8_t width, uint8_t height) {
+    VBK_REG = 1;
     for (uint8_t row = 0; row != height; row++) {
         color_buffer_read(COLOR_TILES_BANK, (uint16_t)(y + row - 1) << 8, 256);
         screen_load_image(x, y + row, width, 1, frame_buffer + ((x - 2) << 4));
     }
-    screen_restore_rect(x, y, width, height);
-    VBK_REG = 1;
-    for (uint8_t row = 0; row != height; row++) {
-        set_bkg_tiles(x, y + row, width, 1, attributes + ((y + row - 1) << 4) + x - 2);
-    }
     VBK_REG = 0;
 }
 
-bool hicolor_draw(uint8_t slot, uint8_t x, uint8_t y, bool thumbnail) BANKED {
-    uint8_t channels[COLOR_CHANNELS];
-    if (!color_group_read(slot, channels)) return false;
-    hicolor_draw_group(channels, 0, x, y, thumbnail);
-    return true;
-}
-
-void hicolor_draw_group(const uint8_t *channels, uint8_t rom_bank, uint8_t x, uint8_t y, bool thumbnail) BANKED {
+static bool convert(const uint8_t *channels, uint8_t rom_bank, uint8_t x, uint8_t y, bool thumbnail) {
     uint8_t width = thumbnail ? 4 : 16, height = thumbnail ? 4 : 14;
-    if (!cache_reuse) {
-        for (uint8_t channel = 0; channel != 3; channel++) {
-            uint8_t slot = channels[channel];
-            if (rom_bank) {
-                banked_memcpy(frame_buffer, flash_picture_address(slot), CAMERA_IMAGE_SIZE, flash_picture_bank(rom_bank, slot));
-            } else {
-                CAMERA_SWITCH_RAM((slot >> 1) + 1);
-                memcpy(frame_buffer, (slot & 1) ? image_second : image_first, CAMERA_IMAGE_SIZE);
-            }
-            color_buffer_write(COLOR_STAGE_BANK + channel, 0, CAMERA_IMAGE_SIZE);
+    for (uint8_t channel = 0; channel != 3; channel++) {
+        uint8_t slot = channels[channel];
+        if (rom_bank) {
+            banked_memcpy(frame_buffer, flash_picture_address(slot), CAMERA_IMAGE_SIZE, flash_picture_bank(rom_bank, slot));
+        } else {
+            CAMERA_SWITCH_RAM((slot >> 1) + 1);
+            memcpy(frame_buffer, (slot & 1) ? image_second : image_first, CAMERA_IMAGE_SIZE);
         }
-        loaded_row = 255;
-        uint8_t top = y << 3, bottom = (y + height) << 3;
-        uint8_t last_progress = 255;
-        uint16_t total = (uint16_t)width * height * 2;
-        for (uint8_t stripe = 0; stripe != (width >> 2); stripe++) {
-            uint8_t zone = ((x - 2) >> 2) + stripe;
-            int16_t first = (zone < 2) ? top : (top - 1);
-            for (int16_t line = first; line < bottom; line += 2) {
-                int16_t relative = line - top - (thumbnail ? 2 : 0);
-                sample_colors(relative, stripe, thumbnail, colors[0]);
-                sample_colors(relative + 1, stripe, thumbnail, colors[1]);
-                quantize();
-                for (uint8_t i = 0; i != 4; i++) {
-                    uint16_t color = rgb_colors[choices[i]];
-                    frame_buffer[i << 1] = color;
-                    frame_buffer[(i << 1) + 1] = color >> 8;
-                }
-                color_buffer_write(COLOR_PALETTES_BANK, (line << 4) + ((zone & 1) << 3), 8);
-                if (line >= top) store_row(line, zone, 0);
-                if (line + 1 < bottom) store_row(line + 1, zone, 1);
-                uint16_t completed = (uint16_t)stripe * (height << 3) + line - first;
-                uint8_t progress = completed * PRN_MAX_PROGRESS / total;
-                if (progress != last_progress) {
-                    gallery_show_progressbar(0, progress, PRN_MAX_PROGRESS);
-                    last_progress = progress;
-                }
-            }
-        }
+        color_buffer_write(COLOR_STAGE_BANK + channel, 0, CAMERA_IMAGE_SIZE);
     }
+    loaded_row = 255;
+    uint8_t top = y << 3, bottom = (y + height) << 3;
+    uint8_t last_progress = 255;
+    uint16_t total = (uint16_t)width * height * 2;
     for (uint8_t stripe = 0; stripe != (width >> 2); stripe++) {
         uint8_t zone = ((x - 2) >> 2) + stripe;
-        for (uint8_t row = 0; row != height; row++) {
-            memset(attributes + ((y + row - 1) << 4) + (zone << 2), zone + 1, 4);
+        int16_t first = (zone < 2) ? top : (top - 1);
+        for (int16_t line = first; line < bottom; line += 2) {
+            if (JOYPAD_PENDING()) return false;
+            int16_t relative = line - top - (thumbnail ? 2 : 0);
+            sample_colors(relative, stripe, thumbnail, colors[0]);
+            sample_colors(relative + 1, stripe, thumbnail, colors[1]);
+            quantize();
+            for (uint8_t i = 0; i != 4; i++) {
+                uint16_t color = rgb_colors[choices[i]];
+                frame_buffer[i << 1] = color;
+                frame_buffer[(i << 1) + 1] = color >> 8;
+            }
+            color_buffer_write(COLOR_PALETTES_BANK, (line << 4) + ((zone & 1) << 3), 8);
+            if (line >= top) store_row(line, zone, 0);
+            if (line + 1 < bottom) store_row(line + 1, zone, 1);
+            uint16_t completed = (uint16_t)stripe * (height << 3) + line - first;
+            uint8_t progress = completed * PRN_MAX_PROGRESS / total;
+            if (progress != last_progress) {
+                gallery_show_progressbar(0, progress, PRN_MAX_PROGRESS);
+                last_progress = progress;
+            }
         }
     }
     upload(x, y, width, height);
+    return true;
+}
+
+bool hicolor_draw(const uint8_t *channels, uint8_t rom_bank, uint8_t index, uint8_t x, uint8_t y, bool thumbnail) BANKED {
+    uint16_t bit = (uint16_t)1 << index;
+    if (!(converted & bit)) {
+        if (!convert(channels, rom_bank, x, y, thumbnail)) return false;
+        converted |= bit;
+    }
+    for (uint8_t column = 0; column != (thumbnail ? 4 : 16); column += 4) {
+        uint8_t zone = (x - 2 + column) >> 2;
+        for (uint8_t row = 0; row != (thumbnail ? 4 : 14); row++) {
+            memset(attributes + ((y + row - 1) << 4) + (zone << 2), (zone + 1) | ATTRIBUTE_TILE_BANK, 4);
+        }
+    }
     has_color = true;
+    return true;
 }
 
 void hicolor_ui_cell(uint8_t x, uint8_t y) BANKED {
     attributes[((y - 1) << 4) + x - 2] = 0;
 }
 
+void hicolor_end(bool complete) BANKED {
+    hicolor_waiting = !complete;
+    if (complete) {
+        cache_complete = true;
+        hicolor_start();
+    } else hicolor_stop();
+}
+
 void hicolor_start(void) BANKED {
     if (!_is_COLOR || !has_color) { hicolor_stop(); return; }
-    cache_valid = cache_reuse = true;
-    if (hicolor_deferred) return;
     if (color_ui_depth || palette_faded) { hicolor_pending = true; return; }
     hicolor_pending = false;
-    sync_vblank();
-    VBK_REG = 1;
-    set_bkg_tiles(2, 1, 16, 16, attributes);
-    VBK_REG = 0;
+    // Map rows are 32 cells wide. One DMA transfer changes them all to color within a VBlank.
+    memset(frame_buffer, 0, 16 * 32);
+    for (uint8_t row = 0; row != 16; row++) memcpy(frame_buffer + ((uint16_t)row << 5) + 2, attributes + (row << 4), 16);
     set_bkg_palette(0, 1, (const palette_color_t *)&BkgPalette[0]);
+    sync_vblank();
     CRITICAL {
+        VBK_REG = 1;
+        rHDMA1 = (uint8_t)((uint16_t)frame_buffer >> 8), rHDMA2 = 0;
+        rHDMA3 = 0x18, rHDMA4 = 0x20;
+        rHDMA5 = (16 * 32 / 16) - 1;
+        VBK_REG = 0;
         LCDC_REG &= ~LCDCF_BG8000;
         hicolor_active = true;
         LYC_REG = 152;
