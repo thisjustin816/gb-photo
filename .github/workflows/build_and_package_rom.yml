@@ -21,7 +21,10 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          curl --fail --location https://github.com/gbdk-2020/gbdk-2020/releases/download/gbdk-next/gbdk-linux64.tar.gz -o gbdk-linux64.tar.gz
+          # A moving gbdk-next would release code from a compiler the tests never saw.
+          # SDCC 4.6.2 #16705 gives color_group_read() a wrong stack address, and opening the thumbnails then resets the ROM.
+          curl --fail --location https://github.com/gbdk-2020/gbdk-2020/releases/download/4.5.0/gbdk-linux64.tar.gz -o gbdk-linux64.tar.gz
+          echo "d7857a5f6d135ee4c249043ca26aad9f2ec8ab5d4106d97720d404114f42605c  gbdk-linux64.tar.gz" | sha256sum --check
           tar -xzf gbdk-linux64.tar.gz
           echo "GBDK_HOME=$(pwd)/gbdk/" >> "$GITHUB_ENV"
           python -m pip install --upgrade Pillow
