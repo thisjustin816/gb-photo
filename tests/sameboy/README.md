@@ -4,11 +4,11 @@ Run these commands from the repository root on Linux or WSL. They use disposable
 
 ## Build
 
-Install GCC, GNU Make, curl, tar, and Python with venv support. Build the ROM with the same `gbdk-next` distribution as the repository workflow:
+Install GCC, GNU Make, curl, tar, and Python with venv support. Build the ROM with GBDK 4.5.0, as the repository workflow does. Newer compilers need the whole matrix first: with the `gbdk-next` build of November 22, 2026 (SDCC 4.6.2 #16705), `browse` and `color` fail because opening the thumbnails resets the ROM:
 
 ```sh
 mkdir -p build/tools
-curl --fail --location https://github.com/gbdk-2020/gbdk-2020/releases/download/gbdk-next/gbdk-linux64.tar.gz -o build/tools/gbdk.tar.gz
+curl --fail --location https://github.com/gbdk-2020/gbdk-2020/releases/download/4.5.0/gbdk-linux64.tar.gz -o build/tools/gbdk.tar.gz
 tar -xzf build/tools/gbdk.tar.gz -C build/tools
 python3 -m venv build/tools/venv
 build/tools/venv/bin/python -m pip install Pillow PyBoy==2.8.1
